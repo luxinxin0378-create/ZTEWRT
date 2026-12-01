@@ -87,13 +87,24 @@ jobs:
           echo "SOURCECOMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
           echo "更新后提交: $(git rev-parse --short HEAD)"
 
-      - name: 更新并安装 feeds
+      - name: 追加 QModem feed 并安装
         run: |
           cd openwrt
+          # ZWRT 自带的 feeds.conf.default 只有 packages/luci/routing/telephony，
+          # 不含 QModem。这里追加官方源（FUjr/QModem，与 QWRT 固件里的
+          # qmodem 3.4.0_rc3 同源），用最新源码编译而非移植二进制。
+          grep -q "qmodem" feeds.conf.default || \
+            echo "src-git qmodem https://github.com/FUjr/QModem.git;main" >> feeds.conf.default
+          echo "=== feeds 配置 ==="
+          cat feeds.conf.default
+
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
           echo "=== 已安装 feeds ==="
-          ls -d feeds/*/ | head -20
+          ls -d feeds/*/
+          echo "=== qmodem feed 内容检查 ==="
+          ls feeds/qmodem/ 2>/dev/null || { echo "!! qmodem feed 未拉取成功"; exit 1; }
 
       - name: 校正 QModem 依赖与驱动选择
         run: |
