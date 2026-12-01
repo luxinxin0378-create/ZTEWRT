@@ -1,0 +1,329 @@
+name: Build ZTEWRT
+
+on:
+  workflow_dispatch:
+    inputs:
+      use_initramfs:
+        description: '生成 initramfs 急救镜像（救砖用，体积大）'
+        required: false
+        default: 'true'
+        type: choice
+        options: ['true', 'false']
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - 'kcompat_km.py'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REPO_URL: https://github.com/fxfall/ZWRT.git
+  REPO_BRANCH: master
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    name: Build ${{ matrix.device_name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: zte_f7005mv3
+            device_name: ZTE ZXHN F7005MV3
+          - device: star_sg350h
+            device_name: STAR SG350H
+
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler \
+            ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev \
+            gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libncursesw5-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool lld mkisofs msmtp nano ninja-build p7zip p7zip-full \
+            patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools \
+            subversion swig texinfo vim wget xmlto xxd zlib1g-dev zstd
+          sudo pip3 install --quiet pyelftools || true
+
+      - name: 克隆 ZWRT 源码
+        run: |
+          git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
+          cd openwrt
+          echo "SOURCECOMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
+          echo "源码提交: $(git rev-parse --short HEAD)"
+          git log -1 --format='%h %ad %s' --date=format:'%Y-%m-%d %H:%M'
+          echo "=== feeds pin ==="
+          cat feeds.conf.default
+
+      - name: 追加上游最新补丁
+        run: |
+          # 用 shallow 全量拉取后重新 checkout，确保拿到 master 最新提交
+          cd openwrt
+          git fetch --unshallow --quiet 2>/dev/null || true
+          git pull --ff-only --quiet origin $REPO_BRANCH 2>/dev/null || true
+          echo "SOURCECOMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
+          echo "更新后提交: $(git rev-parse --short HEAD)"
+
+      - name: 更新并安装 feeds
+        run: |
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          echo "=== 已安装 feeds ==="
+          ls -d feeds/*/ | head -20
+
+      - name: 校正 QModem 依赖与驱动选择
+        run: |
+          cd openwrt
+          # QModem 默认选中 vendor-qmi-wwan，会拉它自带 driver/ 下的
+          # kmod-qmi_wwan_q / qmi_wwan_f / qmi_wwan_s。但 feeds 里 immortalwrt
+          # 已经有维护良好的同名驱动（含 kcompat 适配），这里重定向过去，
+          # 并删掉 simcom 那个（ZX279133 用不上且无对应 feeds 包）。
+          QMF=feeds/qmodem/application/qmodem/Makefile
+          if [ -f "$QMF" ]; then
+            sed -i 's|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-qmi_wwan_q|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-usb-net-qmi-wwan-quectel|' "$QMF"
+            sed -i 's|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-qmi_wwan_f|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-usb-net-qmi-wwan-fibocom|' "$QMF"
+            sed -i '\|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-qmi_wwan_s|d' "$QMF"
+            echo "=== 改写后的驱动依赖 ==="
+            grep -n "INCLUDE_vendor-qmi-wwan\|INCLUDE_generic-qmi-wwan" "$QMF"
+          else
+            echo "!! 未找到 $QMF"; exit 1
+          fi
+
+      - name: 生成编译配置
+        run: |
+          cd openwrt
+          cat > .config << 'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_${{ matrix.device }}=y
+
+          # ===== 基础 =====
+          CONFIG_TARGET_MULTI_PROFILE=n
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256
+          CONFIG_TARGET_UBIFS_FREE_SPACE_FIXUP=y
+          CONFIG_DEVEL=y
+          CONFIG_BUILD_LOG=y
+          CONFIG_CCACHE=y
+
+          # ===== 代理插件 =====
+          CONFIG_PACKAGE_luci-app-openclash=y
+          CONFIG_PACKAGE_luci-app-passwall=y
+
+          # PassWall 的 Shadowsocks-Rust 客户端在 aarch64 上默认开启，会 select
+          # shadowsocks-rust-sslocal -> 需要从源码编译 host rust；rust 1.94.0 的
+          # CI 预编译 LLVM 已被 rust-lang 清理（HTTP 404），必然失败。
+          # 关掉 Rust 版 SS 客户端，SS/SSR 协议由 openclash(mihomo) 承担。
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client is not set
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server is not set
+          # CONFIG_PACKAGE_shadowsocks-rust-sslocal is not set
+          # CONFIG_PACKAGE_shadowsocks-rust-ssserver is not set
+          # CONFIG_PACKAGE_dns2socks-rust is not set
+          # ruby 4.0 的 JIT 在 aarch64 上默认 y，同样拉入 rust/host，必须关闭
+          # CONFIG_RUBY_ENABLE_YJIT is not set
+          # CONFIG_RUBY_ENABLE_ZJIT is not set
+
+          # ===== USB 4G/5G 通用驱动 =====
+          CONFIG_PACKAGE_kmod-usb2=y
+          CONFIG_PACKAGE_kmod-usb3=y
+          CONFIG_PACKAGE_kmod-usb-acm=y
+          CONFIG_PACKAGE_kmod-usb-serial=y
+          CONFIG_PACKAGE_kmod-usb-serial-option=y
+          CONFIG_PACKAGE_kmod-usb-serial-qualcomm=y
+          CONFIG_PACKAGE_kmod-usb-serial-wwan=y
+          CONFIG_PACKAGE_kmod-usb-wdm=y
+          CONFIG_PACKAGE_kmod-usb-net=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ncm=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
+          CONFIG_PACKAGE_kmod-usb-net-rndis=y
+          CONFIG_PACKAGE_kmod-usb-net-huawei-cdc-ncm=y
+          CONFIG_PACKAGE_kmod-usb-net-ipheth=y
+          CONFIG_PACKAGE_kmod-usb-net-sierrawireless=y
+          CONFIG_PACKAGE_kmod-usb-net-sr9700=y
+          CONFIG_PACKAGE_kmod-usb-net-rtl8152=y
+          CONFIG_PACKAGE_kmod-mii=y
+          CONFIG_PACKAGE_kmod-usb-storage=y
+          CONFIG_PACKAGE_kmod-usb-storage-extras=y
+          CONFIG_PACKAGE_kmod-scsi-core=y
+          CONFIG_PACKAGE_usbutils=y
+
+          # ===== 厂商专用 QMI 驱动 =====
+          # 注意：厂商版与内核自带 usb-net-qmi-wwan 注册同一批 USB ID，
+          # 会争抢接口，因此关闭内核自带版本，只用厂商版。
+          # CONFIG_PACKAGE_kmod-usb-net-qmi-wwan is not set
+          CONFIG_PACKAGE_kmod-usb-net-qmi-wwan-quectel=y
+          CONFIG_PACKAGE_kmod-usb-net-qmi-wwan-fibocom=y
+
+          # ===== QModem（蜂窝管理，来自 qmodem feed 最新源码）=====
+          CONFIG_PACKAGE_qmodem=y
+          CONFIG_PACKAGE_luci-app-qmodem-next=y
+          CONFIG_PACKAGE_luci-i18n-qmodem-next-zh-cn=y
+
+          # PCIe MHI 驱动必须关闭：vendor 源码用 pci_request_region() 等已不再
+          # 导出的 API，且其 "PCIe MSI is not support by this soc" 的 #error
+          # 在 ZX279133 上无法满足。纯 USB 模组完全不需要它。
+          # INCLUDE_ADD_PCI_SUPPORT 默认 n，这里显式兜底。
+          # CONFIG_PACKAGE_qmodem_INCLUDE_ADD_PCI_SUPPORT is not set
+          # CONFIG_PACKAGE_kmod-pcie_mhi is not set
+
+          # ===== 其余常用插件 =====
+          CONFIG_PACKAGE_luci-app-ddns=y
+          CONFIG_PACKAGE_ddns-scripts=y
+          CONFIG_PACKAGE_luci-app-nlbwmon=y
+          CONFIG_PACKAGE_luci-app-wol=y
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_miniupnpd=y
+          CONFIG_PACKAGE_luci-app-vlmcsd=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-app-filetransfer=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_wget-ssl=y
+          CONFIG_PACKAGE_htop=y
+          CONFIG_PACKAGE_nano=y
+          CONFIG_PACKAGE_lsof=y
+          CONFIG_PACKAGE_kmod-inet-diag=y
+          CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y
+          CONFIG_PACKAGE_libcap=y
+          CONFIG_PACKAGE_libopenssl=y
+          CONFIG_PACKAGE_ip-full=y
+          CONFIG_PACKAGE_tcpdump-mini=y
+
+          # ===== luci 中文 =====
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-opkg-zh-cn=y
+          EOF
+
+          # 保证 Rust 相关一定关闭（用户自定义 .config 优先）
+          echo "CONFIG_PACKAGE_luci-app-passwall=y" >> .config
+          echo "# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client is not set" >> .config
+          echo "# CONFIG_PACKAGE_shadowsocks-rust-sslocal is not set" >> .config
+          echo "# CONFIG_RUBY_ENABLE_YJIT is not set" >> .config
+          echo "# CONFIG_RUBY_ENABLE_ZJIT is not set" >> .config
+
+          # initramfs 开关：救砖镜像。关闭可显著减小镜像、避免 SG350H 超槽位
+          if [ "${{ github.event.inputs.use_initramfs }}" = "false" ]; then
+            echo "# CONFIG_TARGET_ROOTFS_INITRAMFS is not set" >> .config
+            echo "initramfs: 已关闭（仅出 sysupgrade）"
+          else
+            echo "initramfs: 已开启（同时出 .itb 救砖镜像）"
+          fi
+
+          make defconfig
+
+          echo "=== 设备配置 ==="
+          grep -E "TARGET_zte_zx279133_DEVICE" .config
+          echo "=== 关键插件 ==="
+          grep -E "PACKAGE_(luci-app-(openclash|passwall|qmodem-next)|qmodem)=" .config
+          echo "=== 厂商 QMI 驱动 ==="
+          grep -E "PACKAGE_kmod-usb-net-qmi-wwan(-quectel|-fibocom)?=" .config
+          echo "=== pcie_mhi 应未选中 ==="
+          grep -E "PACKAGE_kmod-pcie_mhi=|PACKAGE_qmodem_INCLUDE_ADD_PCI_SUPPORT=" .config && echo "!! 仍被选中" || echo "OK：未选中"
+          echo "=== rust 依赖（应全空）==="
+          grep -E "(SHADOWSOCKS_RUST|shadowsocks-rust|PACKAGE_rust=|dns2socks-rust)" .config || echo "OK：无 rust 依赖"
+
+      - name: 下载源码包
+        run: |
+          cd openwrt
+          make download -j8 || make download -j1 V=s
+
+      - name: 注入驱动兼容补丁钩子
+        run: |
+          cd openwrt
+          cp ../kcompat_km.py /tmp/kcompat_km.py
+          python3 -c "import ast;ast.parse(open('/tmp/kcompat_km.py').read())" || { echo "!! 补丁脚本语法错误"; exit 1; }
+
+          for pair in \
+            "feeds/packages/kernel/fibocom-qmi-wwan:qmi_wwan_f.c" \
+            "feeds/packages/kernel/quectel-qmi-wwan:qmi_wwan_q.c" ; do
+            mk="${pair%%:*}"; src="${pair##*:}"
+            [ -f "$mk/Makefile" ] || { echo "!! 缺少 $mk/Makefile"; exit 1; }
+            python3 /tmp/kcompat_km.py --inject "$mk/Makefile" "$src" || exit 1
+            grep -q "kcompat_km.py" "$mk/Makefile" || { echo "!! 注入校验失败: $mk"; exit 1; }
+          done
+          echo "=== 注入后的 Build/Compile ==="
+          grep -A4 "^define Build/Compile" feeds/packages/kernel/quectel-qmi-wwan/Makefile
+
+      - name: 编译固件
+        run: |
+          cd openwrt
+          set -o pipefail
+          # 首次并行编译；失败则并行 V=s 增量重试，几分钟即可看到具体错误，
+          # 避免以前 "make -j1 V=s" 串行全量重跑 3~5 小时才吐出同一行错误。
+          if ! make -j$(nproc) 2>&1 | tee /tmp/build1.log | tail -100; then
+            echo "::warning::首次编译失败，改用并行 V=s 重试以定位具体错误"
+            make -j$(nproc) V=s > /tmp/build_vs.log 2>&1 || true
+            echo "===== 错误摘要 ====="
+            grep -nE "error:|Error [0-9]+|undefined!|failed to build|No such file" /tmp/build_vs.log | tail -40 || true
+            echo "===== 失败包 compile 日志尾部 ====="
+            for d in $(find build_dir -name "compile.txt" 2>/dev/null | head -5); do
+              echo "--- $d ---"; tail -30 "$d"
+            done
+            exit 1
+          fi
+
+      - name: 整理产物
+        run: |
+          cd openwrt
+          mkdir -p ../firmware
+          find bin/targets -type f \( -name "*-squashfs-sysupgrade.bin" -o -name "*.itb" \) \
+            -exec cp -v {} ../firmware/ \;
+          find bin/targets -name "profiles.json" -exec cp -v {} ../firmware/ \;
+          echo "=== 产物清单 ==="
+          ls -lh ../firmware/
+          cd ../firmware && sha256sum * > sha256sums.txt && cat sha256sums.txt
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZTEWRT-${{ matrix.device }}
+          path: firmware/*
+          retention-days: 15
+
+      - name: 发布 Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}-${{ matrix.device }}
+          name: ZTEWRT Build ${{ github.run_number }} - ${{ matrix.device_name }}
+          body: |
+            源码提交：`${{ env.SOURCECOMMIT }}`
+            设备：${{ matrix.device_name }}
+            构建号：${{ github.run_number }}
+
+            **产物**
+            - `*-squashfs-sysupgrade.bin`：常规升级固件
+            - `*-initramfs.itb`：救砖/试运行镜像（不写 flash）
+
+            **重要**：initramfs 镜像仅用于临时启动，重启后失效。
+          files: firmware/*
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
