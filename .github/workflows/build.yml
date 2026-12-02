@@ -94,6 +94,50 @@ jobs:
           echo "SOURCECOMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
           echo "更新后提交: $(git rev-parse --short HEAD)"
 
+      - name: 启用全部 CPU 调频策略
+        run: |
+          cd openwrt
+          F=target/linux/zte/zx279133/config-7.3
+          [ -f "$F" ] || { echo "!! 找不到内核配置 $F"; exit 1; }
+          echo "=== 修改前 ==="
+          grep -E "CONFIG_CPU_FREQ_(DEFAULT_)?GOV" "$F"
+          # 上游只开了 performance / userspace / schedutil，LuCI 下拉框因此只有三项。
+          # 补开 powersave / ondemand / conservative，让动态调频策略可选。
+          # 默认 governor 保持 upstream 的 userspace，不改变开机行为。
+          for g in POWERSAVE ONDEMAND CONSERVATIVE; do
+            sed -i "s|^# CONFIG_CPU_FREQ_GOV_${g} is not set$|CONFIG_CPU_FREQ_GOV_${g}=y|" "$F"
+            grep -q "CONFIG_CPU_FREQ_GOV_${g}=y" "$F" || echo "CONFIG_CPU_FREQ_GOV_${g}=y" >> "$F"
+          done
+          echo "=== 修改后 ==="
+          grep -E "CONFIG_CPU_FREQ_(DEFAULT_)?GOV" "$F"
+          # 自检：六个 governor 必须全部为 y
+          for g in PERFORMANCE POWERSAVE USERSPACE ONDEMAND CONSERVATIVE SCHEDUTIL; do
+            grep -q "CONFIG_CPU_FREQ_GOV_${g}=y" "$F" || { echo "!! 策略 $g 未启用"; exit 1; }
+          done
+          echo "OK: 6 种调频策略全部启用"
+
+      - name: 开启 USB 网络驱动与蜂窝拨号工具
+        run: |
+          cd openwrt
+          F=target/linux/zte/zx279133/config-7.3
+          # 上游 usb.mk 里这几个驱动包受内核符号控制，符号未开时包不会出现在
+          # menuconfig 里（CONFIG_PACKAGE_xxx=y 写了也无效）。先打开底层符号。
+          #
+          # 关键一项：USB_NET_CDCETHER 在新内核里是 CDC_ETHER 的选名，
+          # 若未开，cdc_ether 只能回退到 RNDIS 通路，部分随身WiFi 的 ECM
+          # 模式会退化到接近 USB 1.1 的吞吐。这里显式打开 ECM 与 NCM。
+          for sym in USB_NET_CDCETHER USB_NET_CDC_NCM USB_NET_RNDIS_HOST \
+                     USB_NET_IPHETH USB_NET_SR9700 USB_ACM USB_SERIAL_OPTION \
+                     USB_NET_QMI_WWAN USB_NET_CDC_MBIM USB_NET_HUAWEI_CDC_NCM; do
+            if grep -q "^CONFIG_${sym} is not set$" "$F"; then
+              sed -i "s|^# CONFIG_${sym} is not set$|CONFIG_${sym}=y|" "$F"
+            elif ! grep -q "^CONFIG_${sym}=" "$F"; then
+              echo "CONFIG_${sym}=y" >> "$F"
+            fi
+          done
+          echo "=== USB 网络协议开关 ==="
+          grep -E "^CONFIG_USB_NET_(CDCETHER|CDC_NCM|RNDIS_HOST|IPHETH|SR9700|QMI_WWAN|CDC_MBIM|HUAWEI)|^CONFIG_USB_(ACM|SERIAL_OPTION)" "$F"
+
       - name: 追加 QModem feed 并安装
         run: |
           cd openwrt
