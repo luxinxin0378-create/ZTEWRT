@@ -336,6 +336,50 @@ jobs:
           echo "# CONFIG_RUBY_ENABLE_YJIT is not set" >> .config
           echo "# CONFIG_RUBY_ENABLE_ZJIT is not set" >> .config
 
+          # ===== 修补 cpufreq 服务（上游 bug）=====
+          # 包位于 package/emortal/cpufreq（ZWRT 自带），不是 luci feed。
+          # 实测两个缺陷叠加，会导致切换 governor 后整机 DHCP 挂死，
+          # 客户端只能拿到 169.254.x.x：
+          #
+          # 缺陷 1：files/cpufreq.init 的 start_service() 里用 `&& return`
+          #   跳过未配置的 policy。return 在循环内会跳出整个 start_service，
+          #   procd 实例注册被跳过，init 脚本以非 0 退出。START=15 排在
+          #   dnsmasq 之前，连锁拖死后续服务。改为 continue，只跳过该 policy。
+          #
+          # 缺陷 2：LuCI 前端 cpufreq.js 在 render() 里把 HiddenValue 'set'
+          #   塞进 global 节，so.load 固定返回 1。只有用户点过保存才会真正
+          #   落盘；仅切换 governor 并点"应用"时 key 可能不落盘，
+          #   于是 10-cpufreq 每次开机重跑并回写 schedutil，
+          #   同时表现为"表格错误"。这里在 init 服务里兜底自写该键。
+          #
+          # 补丁在构建期施加，幂等，并在修补后自检。
+          CPU_PKG="package/emortal/cpufreq"
+          if [ -f "$CPU_PKG/files/cpufreq.init" ]; then
+            echo "[patch] 修补 $CPU_PKG/files/cpufreq.init"
+            if grep -q 'config_get "$NAME" "governor$i")" \] && return' "$CPU_PKG/files/cpufreq.init"; then
+              sed -i 's|\[ -z "$(config_get "$NAME" "governor$i")" \] && return|[ -z "$(config_get "$NAME" "governor$i")" ] \&\& continue|' "$CPU_PKG/files/cpufreq.init"
+              echo "  -> return 已改为 continue"
+            else
+              echo "  -> (跳过) 未找到目标 return 语句"
+            fi
+            if grep -n '\] && return' "$CPU_PKG/files/cpufreq.init"; then
+              echo "  !! 自检失败：仍有 return 残留"; exit 1
+            fi
+            # 兜底：服务启动时确保 global.set=1，避免 uci-defaults 反复覆盖
+            if ! grep -q 'cpufreq.global.set' "$CPU_PKG/files/cpufreq.init"; then
+              sed -i 's|^\tconfig_load "$NAME"$|\tconfig_load "$NAME"\n\t# 兜底：标记已初始化，防止 10-cpufreq 每次启动回写默认值\n\t[ -n "$(uci -q get cpufreq.global.set)" ] || { uci -q set cpufreq.global.set=1; uci -q commit cpufreq; }|' "$CPU_PKG/files/cpufreq.init"
+              echo "  -> 已加入 global.set 兜底"
+            fi
+            echo "  -> 自检通过"
+            grep -n 'continue\|global.set' "$CPU_PKG/files/cpufreq.init" || true
+          else
+            echo "[patch] 未找到 $CPU_PKG/files/cpufreq.init，跳过（上游可能已修正）"
+          fi
+
+          # 显式声明 cpufreq 与 luci-app-cpufreq，防止上游改动 default 后丢失。
+          echo "CONFIG_PACKAGE_cpufreq=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-cpufreq=y" >> .config
+
           # initramfs 开关：救砖镜像。关闭可显著减小镜像、避免 SG350H 超槽位。
           # 优先用 matrix 的按设备开关；workflow_dispatch 手动选 false 可全局关闭。
           if [ "${{ matrix.initramfs }}" = "false" ] || \
