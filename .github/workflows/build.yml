@@ -38,8 +38,14 @@ jobs:
         include:
           - device: zte_f7005mv3
             device_name: ZTE ZXHN F7005MV3
+            # F7005MV3 的 ubi 分区 233MiB，放得下 initramfs，救砖必需
+            initramfs: "true"
           - device: star_sg350h
             device_name: STAR SG350H
+            # SG350H 走 zte_xgpon-onu 模板，会额外产出 initramfs-factory.bin，
+            # 受「内核+完整 rootfs <= 31.5MiB」槽位限制，开启必失败（Run#2 实测
+            # 编译 2 小时后倒在打包阶段）。这里按设备关闭，只出 sysupgrade。
+            initramfs: "false"
 
     steps:
       - name: 检出本仓库
@@ -238,8 +244,10 @@ jobs:
           echo "# CONFIG_RUBY_ENABLE_YJIT is not set" >> .config
           echo "# CONFIG_RUBY_ENABLE_ZJIT is not set" >> .config
 
-          # initramfs 开关：救砖镜像。关闭可显著减小镜像、避免 SG350H 超槽位
-          if [ "${{ github.event.inputs.use_initramfs }}" = "false" ]; then
+          # initramfs 开关：救砖镜像。关闭可显著减小镜像、避免 SG350H 超槽位。
+          # 优先用 matrix 的按设备开关；workflow_dispatch 手动选 false 可全局关闭。
+          if [ "${{ matrix.initramfs }}" = "false" ] || \
+             [ "${{ github.event.inputs.use_initramfs }}" = "false" ]; then
             echo "# CONFIG_TARGET_ROOTFS_INITRAMFS is not set" >> .config
             echo "initramfs: 已关闭（仅出 sysupgrade）"
           else
