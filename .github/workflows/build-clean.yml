@@ -41,8 +41,9 @@ jobs:
             initramfs: "true"
           - device: star_sg350h
             device_name: STAR SG350H
-            # 槽位限制 kernel+rootfs <= 31.5MiB，纯净版虽小但 initramfs 仍易超
-            initramfs: "false"
+            # 上游 79f58daf 已移除受 31.5MiB 槽位限制的 initramfs-factory.bin，
+            # 现在开启只会多出 initramfs.itb，不再有构建失败风险
+            initramfs: "true"
 
     steps:
       - name: 检出本仓库

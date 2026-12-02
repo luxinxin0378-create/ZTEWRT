@@ -42,10 +42,11 @@ jobs:
             initramfs: "true"
           - device: star_sg350h
             device_name: STAR SG350H
-            # SG350H 走 zte_xgpon-onu 模板，会额外产出 initramfs-factory.bin，
-            # 受「内核+完整 rootfs <= 31.5MiB」槽位限制，开启必失败（Run#2 实测
-            # 编译 2 小时后倒在打包阶段）。这里按设备关闭，只出 sysupgrade。
-            initramfs: "false"
+            # 上游 79f58daf (2026-12-02) 已从 zxboot-ubi 模板移除
+            # initramfs-factory.bin —— 该产物受 31.5MiB 槽位限制，
+            # 正是 Run#2 打包失败的原因。现在只产出 initramfs.itb，
+            # 不存在构建期体积上限，可以安全开启。
+            initramfs: "true"
 
     steps:
       - name: 检出本仓库
