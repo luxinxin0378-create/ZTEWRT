@@ -273,6 +273,22 @@ jobs:
           # CONFIG_PACKAGE_luci-app-zte-fwslot is not set
           # CONFIG_PACKAGE_zte-fwslot is not set
 
+          # ===== Prism 分流（编入镜像，默认不自启）=====
+          # 来自上游 package/fxfall/luci-app-prism，是 NPU 桥接的透明代理控制器。
+          # 定位与 OpenClash / PassWall 重叠，三者不要同时启用：
+          #   - Prism 用 TUN(prism0) + tproxy 7893 + DNS 1053，ctrl 9090
+          #   - OpenClash 默认 7890/7891/9090，也会抢 9090
+          # 包内 /etc/config/prism 默认 enabled='0'，编进去不会自启，
+          # 需要时在 LuCI 里手动开启即可。切换前务必先把另一个 stop + disable。
+          # 依赖 kmod-npu-tun 已由 target.mk 默认编入，此处显式声明兜底。
+          CONFIG_PACKAGE_luci-app-prism=y
+          CONFIG_PACKAGE_kmod-npu-tun=y
+          CONFIG_PACKAGE_nftables-json=y
+          CONFIG_PACKAGE_kmod-nft-tproxy=y
+          CONFIG_PACKAGE_kmod-nft-socket=y
+          CONFIG_PACKAGE_uclient-fetch=y
+          CONFIG_PACKAGE_ca-bundle=y
+
           # ===== 磁盘管理（DiskMan）=====
           # LuCI 里给"磁盘管理"菜单：分区表、格式化、挂载点、SMART 信息。
           # ext4 / ntfs3 / exfat / fat32 全支持，插 U 盘或移动硬盘可直接操作。
