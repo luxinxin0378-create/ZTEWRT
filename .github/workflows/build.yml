@@ -88,9 +88,15 @@ jobs:
       - name: 追加上游最新补丁
         run: |
           # 用 shallow 全量拉取后重新 checkout，确保拿到 master 最新提交
+          # 2026-12-03 同步：上游已到 5ae2c4cfdc；F7005MV3 的 LED 插入点与
+          # SG350H 的构建目标均已在新源码上核验仍适用。
           cd openwrt
           git fetch --unshallow --quiet 2>/dev/null || true
-          git pull --ff-only --quiet origin $REPO_BRANCH 2>/dev/null || true
+          # 拉取失败必须终止，否则会拿旧源码编译出"假同步"的固件。
+          if ! git pull --ff-only --quiet origin "$REPO_BRANCH"; then
+            echo "!! 拉取上游 $REPO_BRANCH 失败，终止构建（拒绝使用旧源码）"
+            exit 1
+          fi
           echo "SOURCECOMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
           echo "更新后提交: $(git rev-parse --short HEAD)"
 
