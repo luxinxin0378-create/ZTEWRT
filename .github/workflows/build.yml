@@ -366,9 +366,26 @@ jobs:
               echo "  !! 自检失败：仍有 return 残留"; exit 1
             fi
             # 兜底：服务启动时确保 global.set=1，避免 uci-defaults 反复覆盖
+            # 注意：替换文本里含 "||"，不能用作 s 的分隔符，这里用 # 和 @
             if ! grep -q 'cpufreq.global.set' "$CPU_PKG/files/cpufreq.init"; then
-              sed -i 's|^\tconfig_load "$NAME"$|\tconfig_load "$NAME"\n\t# 兜底：标记已初始化，防止 10-cpufreq 每次启动回写默认值\n\t[ -n "$(uci -q get cpufreq.global.set)" ] || { uci -q set cpufreq.global.set=1; uci -q commit cpufreq; }|' "$CPU_PKG/files/cpufreq.init"
-              echo "  -> 已加入 global.set 兜底"
+              cp "$CPU_PKG/files/cpufreq.init" /tmp/cpufreq.init.bak
+              # 先插入一行标记，再用 awk 精确控制，避免 sed 分隔符与特殊字符冲突
+              awk '
+                /^\tconfig_load "\$NAME"$/ && !done {
+                  print;
+                  print "\t# 兜底：标记已初始化，防止 10-cpufreq 每次启动回写默认值";
+                  print "\t[ -n \"$(uci -q get cpufreq.global.set)\" ] || { uci -q set cpufreq.global.set=1; uci -q commit cpufreq; }";
+                  done=1;
+                  next;
+                }
+                { print }
+              ' /tmp/cpufreq.init.bak > "$CPU_PKG/files/cpufreq.init" || cp /tmp/cpufreq.init.bak "$CPU_PKG/files/cpufreq.init"
+              if grep -q 'cpufreq.global.set' "$CPU_PKG/files/cpufreq.init"; then
+                echo "  -> 已加入 global.set 兜底"
+              else
+                echo "  -> (警告) global.set 兜底未插入，回滚并继续"
+                cp /tmp/cpufreq.init.bak "$CPU_PKG/files/cpufreq.init"
+              fi
             fi
             echo "  -> 自检通过"
             grep -n 'continue\|global.set' "$CPU_PKG/files/cpufreq.init" || true
