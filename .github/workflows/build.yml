@@ -94,6 +94,77 @@ jobs:
           echo "SOURCECOMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
           echo "更新后提交: $(git rev-parse --short HEAD)"
 
+      - name: 为 F7005MV3 补 LED 设备树节点
+        # 上游从加入 F7005MV3 支持起，DTS 就没有 leds 节点，导致
+        # /sys/class/leds/ 全空、面板灯与 PON 灯全灭。内核已内建
+        # CONFIG_LEDS_GPIO=y，无需额外包，补 DTS 节点即可。
+        # 引脚来源：原厂 bspdriver.ko 反汇编 + sysfs 逐个点亮实测确认。
+        if: matrix.device == 'zte_f7005mv3'
+        run: |
+          cd openwrt
+          DTS="target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7005mv3.dts"
+          [ -f "$DTS" ] || { echo "!! 找不到 DTS: $DTS"; exit 1; }
+          if grep -q 'compatible = "gpio-leds"' "$DTS"; then
+            echo "[leds] 上游已含 gpio-leds 节点，跳过"
+          else
+            cat > /tmp/f7005-leds.dtsi <<'LEDS_EOF'
+
+          /* F7005MV3 panel LEDs - stock bspdriver.ko disasm + sysfs probe */
+          leds {
+              compatible = "gpio-leds";
+
+              power {
+                  label = "f7005mv3:white:power";
+                  gpios = <&gpio2 6 GPIO_ACTIVE_LOW>;
+                  default-state = "on";
+              };
+
+              pon {
+                  label = "f7005mv3:green:pon";
+                  gpios = <&gpio3 14 GPIO_ACTIVE_LOW>;
+                  default-state = "on";
+              };
+
+              /* usb1 = USB2.0 port, usb2 = USB3.0 port (confirmed on device) */
+              usb1 {
+                  label = "f7005mv3:blue:usb1";
+                  gpios = <&gpio2 5 GPIO_ACTIVE_LOW>;
+                  linux,default-trigger = "usbport";
+                  trigger-sources = <&usb2_port1>;
+              };
+
+              usb2 {
+                  label = "f7005mv3:blue:usb2";
+                  gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
+                  linux,default-trigger = "usbport";
+                  trigger-sources = <&usb3_port1>;
+              };
+
+              lan1 { label = "f7005mv3:green:lan1"; gpios = <&gpio4 2 GPIO_ACTIVE_LOW>; };
+              lan2 { label = "f7005mv3:green:lan2"; gpios = <&gpio4 3 GPIO_ACTIVE_LOW>; };
+              lan3 { label = "f7005mv3:green:lan3"; gpios = <&gpio4 4 GPIO_ACTIVE_LOW>; };
+              lan4 { label = "f7005mv3:green:lan4"; gpios = <&gpio4 5 GPIO_ACTIVE_LOW>; };
+          };
+
+          LEDS_EOF
+            cp "$DTS" /tmp/f7005.dts.bak
+            awk '
+              /compatible = "zte,f7005mv3", "zte,zx279133";/ && !done {
+                print
+                while ((getline line < "/tmp/f7005-leds.dtsi") > 0) print line
+                close("/tmp/f7005-leds.dtsi")
+                done=1
+                next
+              }
+              { print }
+            ' /tmp/f7005.dts.bak > "$DTS" || cp /tmp/f7005.dts.bak "$DTS"
+            grep -q 'compatible = "gpio-leds"' "$DTS" || {
+              echo "!! leds 节点插入失败，回滚"; cp /tmp/f7005.dts.bak "$DTS"; exit 1;
+            }
+            echo "[leds] 已插入 8 个 LED (power/pon/usb1/usb2/lan1-4)"
+            grep -m1 -A2 'leds {' "$DTS"
+          fi
+
       - name: 启用全部 CPU 调频策略
         run: |
           cd openwrt
