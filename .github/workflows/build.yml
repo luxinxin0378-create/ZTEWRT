@@ -389,7 +389,6 @@ jobs:
           # mac80211 backports 6.18.55，与内核 API 不兼容，编译必失败。
           # 恢复 AV5 时二选一：闭源 kmod-zte-mt7916-mtwifi（走内核树内
           # cfg80211），或先用纯有线配置验证基础功能。
-          fi
 
           # ===== Prism 控制端口：保持上游默认 9090 =====
           # 之前为避开 OpenClash 默认控制端口，把 ctrl_port 改成了 9091。
@@ -469,17 +468,23 @@ jobs:
             echo "[prism] providers 预置完成: 成功 $rp_ok / 7 项，失败:${rp_fail:- 无}"
             # 随包安装：补一条 INSTALL_DATA 到 Makefile（幂等，已存在则跳过）
             if [ "$rp_ok" -gt 0 ] && ! grep -q 'prism/providers' "$PRISM_PKG/Makefile"; then
-              awk '
-                /^\s*\$\(INSTALL_DATA\) \.\/root\/etc\/prism\/cn_ipv4\.txt/ && !done {
-                  print
-                  print "\t$(INSTALL_DIR) $(1)/etc/prism/providers"
-                  print "\t$(INSTALL_DATA) ./root/etc/prism/providers/* $(1)/etc/prism/providers/ 2>/dev/null || true"
-                  done=1
-                  next
-                }
-                { print }
-              ' "$PRISM_PKG/Makefile" > "$PRISM_PKG/Makefile.new" && \
-                mv -f "$PRISM_PKG/Makefile.new" "$PRISM_PKG/Makefile"
+              # 用 python 做插入：awk 处理 $ 与 \( 转义在 sh 单引号内不可靠
+              python3 - "$PRISM_PKG/Makefile" <<'PYEOF'
+          import sys
+          p = sys.argv[1]
+          src = open(p).read()
+          anchor = '$(INSTALL_DATA) ./root/etc/prism/cn_ipv4.txt $(1)/etc/prism/cn_ipv4.txt'
+          ins = (anchor + '\n'
+                 '\t$(INSTALL_DIR) $(1)/etc/prism/providers\n'
+                 '\t$(INSTALL_DATA) ./root/etc/prism/providers/* $(1)/etc/prism/providers/ 2>/dev/null || true')
+          if 'prism/providers' in src:
+              print('[prism] Makefile 已含 providers 安装项，跳过')
+          elif anchor in src:
+              open(p, 'w').write(src.replace(anchor, ins, 1))
+              print('[prism] Makefile 已注入 providers 安装项')
+          else:
+              print('[prism][warn] Makefile 锚点未找到，providers 不会随包安装')
+          PYEOF
               grep -n 'prism/providers' "$PRISM_PKG/Makefile" || echo "[prism][warn] Makefile 注入未生效"
             fi
           else
@@ -495,21 +500,35 @@ jobs:
           # 这里补上行，与 ui 同样处理（CFG_STORAGE=/etc/prism）。
           PRISM_CTL="$PRISM_PKG/root/usr/libexec/prism/prism-ctl"
           if [ -f "$PRISM_CTL" ] && ! grep -q 'prism-providers-link' "$PRISM_CTL"; then
-            awk '
-              /ln -sfn "\$CFG_STORAGE\/ui" "\$RUNTIME_DIR\/ui"$/ && !done {
-                print
-                print ""
-                print "\t# prism-providers-link: rule-providers 相对 mihomo 工作目录 CWD"
-                print "\t# (/var/run/prism) 解析，必须把 /etc/prism/providers 链接过来，"
-                print "\t# 否则刷机预置的规则集文件永远不会被读取，启动时反复联网下载。"
-                print "\tmkdir -p \"$CFG_STORAGE/providers\""
-                print "\t[ -L \"$RUNTIME_DIR/providers\" ] || rm -rf \"$RUNTIME_DIR/providers\" 2>/dev/null || true"
-                print "\tln -sfn \"$CFG_STORAGE/providers\" \"$RUNTIME_DIR/providers\""
-                done=1
-                next
-              }
-              { print }
-            ' "$PRISM_CTL" > "$PRISM_CTL.new" && mv -f "$PRISM_CTL.new" "$PRISM_CTL"
+            python3 - "$PRISM_CTL" <<'PYEOF'
+          import sys, re
+          p = sys.argv[1]
+          src = open(p).read()
+          marker = 'prism-providers-link'
+          if marker in src:
+              print('[prism] prism-ctl 已含 providers 软链，跳过')
+              sys.exit(0)
+          # 锚点：hydrate_reserved_mem() 里紧跟在 ui 软链之后
+          anchor_re = re.compile(r'^(\s*)ln -sfn "\$CFG_STORAGE/ui" "\$RUNTIME_DIR/ui"[ \t]*$', re.M)
+          m = anchor_re.search(src)
+          if not m:
+              print('[prism][warn] prism-ctl 锚点未命中，上游 hydrate_reserved_mem 可能已改，请人工核对')
+              sys.exit(0)
+          ind = m.group(1)
+          block = (
+              '\n' + ind + '# prism-providers-link: rule-providers 里 path: ./providers/xxx\n' +
+              ind + '# 是相对 mihomo 工作目录 /var/run/prism 解析的，而文件存放在\n' +
+              ind + '# CFG_STORAGE(/etc/prism)/providers。上游只给 ui 和 geodata 建了\n' +
+              ind + '# 软链，漏了 providers，导致预置文件永远读不到、每次启动重新联网\n' +
+              ind + '# 下载 rule-set，国内拉 jsdelivr 超时后 TUN 建不起来，全网黑洞。\n' +
+              ind + 'mkdir -p "$CFG_STORAGE/providers"\n' +
+              ind + '[ -L "$RUNTIME_DIR/providers" ] || rm -rf "$RUNTIME_DIR/providers" 2>/dev/null || true\n' +
+              ind + 'ln -sfn "$CFG_STORAGE/providers" "$RUNTIME_DIR/providers"\n'
+          )
+          new = src[:m.end()] + block + src[m.end():]
+          open(p, 'w').write(new)
+          print('[prism] prism-ctl 已补 providers 软链逻辑')
+          PYEOF
             if grep -q 'prism-providers-link' "$PRISM_CTL"; then
               echo "[prism] prism-ctl 已补 providers 软链逻辑"
               grep -n -A3 'prism-providers-link' "$PRISM_CTL" | head -8
@@ -530,25 +549,46 @@ jobs:
             # 不能只删 continue 而留下模式行（那样该分支会 fall through 到
             # 下一个模式），也不能把模式行删掉。正确做法：整段模式保留，
             # 把该分支改成「模式行）+ 空操作 + ;;」。
-            awk '
-              /providers\/\*\|.*rule_providers\/\*/ && !done {
-                print
-                print "\t\t\t\t\t\t# prism-keep-providers: 上游此处为 continue，"
-                print "\t\t\t\t\t\t# 会把 providers/ 从保留清单剔除，导致刷机后规则集"
-                print "\t\t\t\t\t\t# 丢失、启动时联网下载超时、全网黑洞。改为放行。"
-                print "\t\t\t\t\t\t:"
-                getline nextline
-                if (nextline ~ /^[[:space:]]*continue[[:space:]]*$/) {
-                  getline nextline2
-                  print nextline2
-                } else {
-                  print nextline
-                }
-                done=1
-                next
-              }
-              { print }
-            ' "$PRISM_UPG" > "$PRISM_UPG.new" && mv -f "$PRISM_UPG.new" "$PRISM_UPG"
+            python3 - "$PRISM_UPG" <<'PYEOF'
+          import sys, re
+          p = sys.argv[1]
+          src = open(p).read()
+          if 'prism-keep-providers' in src:
+              print('[prism] prism.sh 已修补，跳过')
+              sys.exit(0)
+          # 找到 providers 那一行 case 模式，把紧随其后的 continue 换成空操作 :
+          lines = src.split('\n')
+          out, i, done = [], 0, False
+          while i < len(lines):
+              ln = lines[i]
+              out.append(ln)
+              if (not done) and ('providers/*|' in ln) and ln.rstrip().endswith(')'):
+                  ind = re.match(r'^(\s*)', ln).group(1)
+                  # 其后通常是若干 continue / ;; 行
+                  j = i + 1
+                  replaced = False
+                  while j < len(lines) and lines[j].strip() not in (';;',):
+                      if lines[j].strip() == 'continue':
+                          out.append(ind + '# prism-keep-providers: 上游此处为 continue，')
+                          out.append(ind + '# 会把 providers/ 从保留清单剔除，导致刷机后规则集')
+                          out.append(ind + '# 丢失、启动时联网下载超时、全网黑洞。改为放行。')
+                          out.append(ind + ':')
+                          replaced = True
+                      else:
+                          out.append(lines[j])
+                      j += 1
+                  if j < len(lines):
+                      out.append(lines[j])
+                  i = j + 1
+                  done = replaced
+                  continue
+              i += 1
+          if done:
+              open(p, 'w').write('\n'.join(out))
+              print('[prism] prism.sh 已改为保留 providers/')
+          else:
+              print('[prism][warn] prism.sh 修补未命中，保持原样')
+          PYEOF
             if grep -q 'prism-keep-providers' "$PRISM_UPG" && sh -n "$PRISM_UPG" 2>/dev/null; then
               echo "[prism] upgrade 钩子已改为保留 providers/，语法 OK"
               sed -n '/prism-keep-providers/,+4p' "$PRISM_UPG"
