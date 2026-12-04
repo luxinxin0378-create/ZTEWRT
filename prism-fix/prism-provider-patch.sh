@@ -217,7 +217,11 @@ for prof in "$PROFILES_DIR"/*.yaml /etc/prism/*.yaml; do
             }
             if (cur != "" && t ~ /^path:/) {
                 ind = $0; sub(/[^ ].*$/, "", ind)
-                print ind "path: " tgt[cur]; next
+                # mihomo 有 SAFE_PATHS 限制，只认工作目录 /var/run/prism 下的相对
+                # 路径；/var/run/prism/providers 已软链到 /etc/prism/providers，
+                # 所以必须写 ./providers/xxx，绝不能写绝对路径（会被拒绝启动）。
+                f = tgt[cur]; sub(/^.*\//, "", f)
+                print ind "path: ./providers/" f; next
             }
             print
         }
