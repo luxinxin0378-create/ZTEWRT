@@ -211,6 +211,10 @@ for prof in "$PROFILES_DIR"/*.yaml /etc/prism/*.yaml; do
             t = $0; sub(/^[[:space:]]*/, "", t)
             if (cur != "" && t ~ /^url:/)  next
             if (cur != "" && t ~ /^interval:/) next
+            if (cur != "" && t ~ /^type:[[:space:]]*http[[:space:]]*$/) {
+                ind = $0; sub(/[^ ].*$/, "", ind)
+                print ind "type: file"; next
+            }
             if (cur != "" && t ~ /^path:/) {
                 ind = $0; sub(/[^ ].*$/, "", ind)
                 print ind "path: " tgt[cur]; next
