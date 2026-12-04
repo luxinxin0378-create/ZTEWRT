@@ -101,7 +101,7 @@ for prof in "$PROFILES_DIR"/*.yaml /etc/prism/*.yaml; do
         pn=${line%%|*}
         pt=${line#*|}
         if [ -s "$pt" ]; then
-            log "    改用本地  $pn  ->  $pt"
+            printf '    改用本地  %s  ->  %s\n' "$pn" "$pt"
         else
             log "    [跳过]    $pn  $pt 不存在，保留远程 url"
         fi
