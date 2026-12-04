@@ -312,62 +312,6 @@ jobs:
             echo "[prism][warn] 未找到 Prism 包目录，跳过 provider 预置"
           fi
 
-          # ===== Prism 预置控制面板 UI（metacubexd）=====
-          # 面板不随包发布，上游要求首次使用时从 GitHub Releases 下载
-          # compressed-dist.tgz 并解压到 /etc/prism/ui。国内拉 GitHub 极慢
-          # 甚至失败，导致 LuCI 里点“打开面板”一直转圈。
-          # 这里构建期就把 dist 解压进包内 /etc/prism/ui/，开机即用。
-          # 体积：解压后约 8.2MB（含 550KB 字体，由 strip_ui_fonts 在运行期
-          # 清理），F7005MV3 有 233MiB UBI，空间充裕。
-          UIDIR="$PRISM_PKG/root/etc/prism/ui"
-          if [ -f "$PRISM_PKG/Makefile" ] && [ ! -s "$UIDIR/index.html" ]; then
-            ui_arch="$RUNTIME_DIR/ui-dl.tgz"
-            ui_ok=0
-            for ui_url in \
-              "https://ghfast.top/https://github.com/MetaCubeX/metacubexd/releases/latest/download/compressed-dist.tgz" \
-              "https://github.com/MetaCubeX/metacubexd/releases/latest/download/compressed-dist.tgz" ; do
-              if curl -fsSL --connect-timeout 20 --max-time 180 -o "$ui_arch" "$ui_url" 2>/dev/null; then
-                if tar tzf "$ui_arch" 2>/dev/null | grep -q 'index.html'; then
-                  ui_ok=1; break
-                fi
-              fi
-              rm -f "$ui_arch"
-            done
-            if [ "$ui_ok" -eq 1 ]; then
-              rm -rf "$UIDIR"; mkdir -p "$UIDIR"
-              tar xzf "$ui_arch" -C "$UIDIR" 2>/dev/null || true
-              rm -f "$ui_arch"
-              # 删掉字体，与运行期 strip_ui_fonts 保持一致，省 550KB
-              find "$UIDIR" -type f \( -name '*.woff2' -o -name '*.woff' -o -name '*.ttf' -o -name '*.otf' \) -delete 2>/dev/null || true
-              if [ -s "$UIDIR/index.html" ]; then
-                echo "[prism] 控制面板已预置: $(du -sh "$UIDIR" | cut -f1)，$(find "$UIDIR" -type f | wc -l) 个文件"
-                # Makefile 补安装项（幂等）。
-                # 注意：不能用 grep 'prism/ui' 判断——INSTALL_DIR 那行本身
-                # 就含 /etc/prism/ui，会误判为"已存在"而跳过真正的拷贝命令。
-                # 用「拷贝通配」这个特征串判断。
-                if ! grep -q 'root/etc/prism/ui/\.' "$PRISM_PKG/Makefile"; then
-                  # 直接把 sh 片段拼到 Makefile 的 cn_ipv6 安装行之后（用 awk，避免嵌套 heredoc 缩进）
-                  awk '
-                    { print }
-                    /root\/etc\/prism\/cn_ipv6\.txt/ && !d {
-                      print "\t$(INSTALL_DIR) $(1)/etc/prism/ui"
-                      print "\t$(CP) -r ./root/etc/prism/ui/. $(1)/etc/prism/ui/ 2>/dev/null || true"
-                      d=1
-                    }
-                  ' "$PRISM_PKG/Makefile" > "$PRISM_PKG/Makefile.ui" && \
-                    mv -f "$PRISM_PKG/Makefile.ui" "$PRISM_PKG/Makefile"
-                  grep -n 'prism/ui' "$PRISM_PKG/Makefile" || true
-                fi
-              else
-                echo "[prism][warn] 面板解压后无 index.html，跳过"
-              fi
-            else
-              echo "[prism][warn] 面板下载失败（不中断构建），运行期仍需手动下载"
-            fi
-          else
-            echo "[prism] 面板已预置或包缺失，跳过"
-          fi
-
           # ===== Prism 修补 prism-ctl：运行时软链 providers 目录 =====
           # 上游 hydrate_reserved_mem() 只把 ui/ 和 geodata/ 软链到运行时
           # 目录 /var/run/prism，唯独漏了 providers/。而订阅里 rule-providers
