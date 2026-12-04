@@ -158,7 +158,8 @@ for prof in "$PROFILES_DIR"/*.yaml /etc/prism/*.yaml; do
                 if [ -s "$pt" ]; then
                     ok_map="${ok_map}${line}
 "
-                    printf '    改用本地  %s  ->  %s\n' "$pn" "$pt"
+                    # 排版：每个条目独立一行（BusyBox read 对长行有截断风险）
+                    printf '    改用本地  %s\n               ->  %s\n' "$pn" "$pt"
                 else
                     miss_map="${miss_map}?${pn}|${pt}|
 "
