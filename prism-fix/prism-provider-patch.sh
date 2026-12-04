@@ -60,18 +60,69 @@ for prof in "$PROFILES_DIR"/*.yaml /etc/prism/*.yaml; do
     grep -q '^rule-providers:' "$prof" 2>/dev/null || continue
     found=1
 
-    map=$(awk -v dir="$PROVIDERS" '
+    # 两段输出：
+    #   name|本地绝对路径         → 可本地化（文件存在才采用，由外层过滤）
+    #   ?name|原 url|原 path      → 找不到对应文件，需人工指定
+    map=$(FLIST="$(/bin/ls -1 "$PROVIDERS" 2>/dev/null | tr '\n' ' ')" awk -v dir="$PROVIDERS" '
         function flush() {
-            if (name != "" && url ~ /^https?:/ && (path == "" || path ~ /^\.\//)) {
-                f = url; sub(/[?#].*$/, "", f); sub(/.*\//, "", f)
-                if (f ~ /\.(yaml|yml|txt|list|mrs)$/) print name "|" dir "/" f
+            if (name == "" || url !~ /^https?:/) { name=""; path=""; url=""; return }
+            f = url; sub(/[?#].*$/, "", f); sub(/.*\//, "", f)
+            if (f ~ /\.(yaml|yml|txt|list|mrs)$/) {
+                print name "|" dir "/" f
+            } else if (path != "") {
+                g = path; sub(/.*\//, "", g)
+                if (g ~ /\.(yaml|yml|txt|list|mrs)$/) print name "|" dir "/" g
+                else print "?" name "|" url "|" path
+            } else {
+                print "?" name "|" url "|"
             }
             name = ""; path = ""; url = ""
         }
-        /^[A-Za-z0-9_-]+[[:space:]]*:/ { flush(); pr = ($0 ~ /^rule-providers[[:space:]]*:/); next }
+        # 上游订阅常把 provider 名写成「哈希_类型」，与本地文件名对不上。
+        # 优先按 名字 → 本地文件名，再按类型(domain/ipcidr/port) 后缀匹配，
+        # 每次只在「同类且尚未被占用」的文件里挑，避免互相抢。
+        function guess(sfx,   i, k, c, pfx, both, low) {
+            c = 0; k = ""; both = 0
+            pfx = tolower(name)
+            sub(/_(domain|classical_ip|classical|ip|port)$/, "", pfx)
+            for (i = 1; i <= nfile; i++) {
+                low = tolower(files[i])
+                if (low !~ sfx "$") continue
+                # 前缀对得上的直接定案，避免多个同类文件互相抢
+                if (pfx != "" && index(low, pfx "_") == 1) { k = files[i]; both = 1; break }
+                if (!used_file[files[i]]) { c++; k = files[i] }
+            }
+            if (both || c == 1) {
+                used_file[k] = 1
+                print name "|" dir "/" k
+            } else {
+                print "?" name "|" url "|" path
+            }
+        }
+        function settle(   t) {
+            if (name == "" || url !~ /^https?:/) { name=""; path=""; url=""; return }
+            t = ""; if (path != "") { t = path }
+            # 先按名字/路径里的类型尾巴判断（Custom_Proxy_Domain / Game_Download_CDN_Classical_IP ...）
+            if (name ~ /_Port$/ || t ~ /_port/) { guess("_port\\.yaml"); name=""; path=""; url=""; return }
+            if (name ~ /_Classical_IP$/ || t ~ /_classical_ip/) { guess("_classical_ip\\.yaml"); name=""; path=""; url=""; return }
+            if (name ~ /_Domain$/ || t ~ /_domain/) { guess("_domain\\.mrs"); name=""; path=""; url=""; return }
+            # 纯哈希名（如 13512472527164507696_domain），也按类型匹配
+            if (name ~ /^[0-9a-f]+_domain$/) { guess("_domain\\.mrs"); name=""; path=""; url=""; return }
+            if (name ~ /^[0-9a-f]+_(ip|classical)$/) { guess("_classical_ip\\.yaml"); name=""; path=""; url=""; return }
+            flush()
+        }
+        function fx() { flush() }
+        BEGIN {
+            nfile = split(ENVIRON["FLIST"], flist, " ")
+            for (i = 1; i <= nfile; i++) files[i] = flist[i]
+        }
+        /^[A-Za-z0-9_.-]+[[:space:]]*:[[:space:]]*$/ {
+            if (pr) { fx(); next }
+            flush(); pr = ($0 ~ /^rule-providers[[:space:]]*:/); next
+        }
         !pr { next }
         /^  [A-Za-z0-9_.-]+[[:space:]]*:[[:space:]]*$/ {
-            flush()
+            fx()
             name = $0; sub(/^[[:space:]]*/, "", name); sub(/[[:space:]]*:.*$/, "", name)
             next
         }
@@ -80,33 +131,54 @@ for prof in "$PROFILES_DIR"/*.yaml /etc/prism/*.yaml; do
             if (t ~ /^url:/)  { url = t;  sub(/^url:[[:space:]]*/,  "", url);  gsub(/["\047]/, "", url) }
             if (t ~ /^path:/) { path = t; sub(/^path:[[:space:]]*/, "", path); gsub(/["\047]/, "", path) }
         }
-        END { flush() }
-    ' "$prof")
+        END { fx() }
+    ' "$prof"
+    )
 
     [ -n "$map" ] || continue
     log "  $(basename "$prof"): 远程 provider 待本地化"
 
-    # 逐条核对：本地文件存在才改，不存在保留远程兜底
+    # 按 URL 文件名核对本地文件；拿不到文件名或文件缺失的列为「需指定」
     cand="/tmp/.prism_cand.$$"
     printf '%s\n' "$map" > "$cand"
-    ok_map="$(while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        pt=${line#*|}
-        if [ -s "$pt" ]; then
-            printf '%s\n' "$line"
-        fi
-    done < "$cand")"
+    ok_map=""
+    miss_map=""
     while IFS= read -r line; do
         [ -n "$line" ] || continue
-        pn=${line%%|*}
-        pt=${line#*|}
-        if [ -s "$pt" ]; then
-            printf '    改用本地  %s  ->  %s\n' "$pn" "$pt"
-        else
-            log "    [跳过]    $pn  $pt 不存在，保留远程 url"
-        fi
+        case "$line" in
+            '?'*)
+                miss_map="${miss_map}${line#?}
+"
+                rest=${line#?}
+                printf '    [需指定]  %-32s %s\n' "${rest%%|*}" "本地找不到对应文件，见下方手工步骤"
+                ;;
+            *)
+                pn=${line%%|*}
+                pt=${line#*|}
+                if [ -s "$pt" ]; then
+                    ok_map="${ok_map}${line}
+"
+                    printf '    改用本地  %s  ->  %s\n' "$pn" "$pt"
+                else
+                    miss_map="${miss_map}?${pn}|${pt}|
+"
+                    log "    [缺失]    $pn  本地无 $pt"
+                fi
+                ;;
+        esac
     done < "$cand"
     rm -f "$cand"
+
+    if [ -n "$miss_map" ]; then
+        log ""
+        log "    ---- 以下 provider 无法自动本地化（$prof）----"
+        log "    先看本地文件里哪个跟它匹配："
+        ls -1 "$PROVIDERS" 2>/dev/null | sed 's/^/      /'
+        log "    然后逐个改，例："
+        log "      cp $PROVIDERS/<对应文件> $PROVIDERS/<期望文件名>"
+        log "    改完重跑本脚本即可。"
+        log ""
+    fi
 
     [ -n "$ok_map" ] || continue
 
