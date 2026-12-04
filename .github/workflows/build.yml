@@ -47,12 +47,10 @@ jobs:
             # 正是 Run#2 打包失败的原因。现在只产出 initramfs.itb，
             # 不存在构建期体积上限，可以安全开启。
             initramfs: "true"
-          - device: zte_g7615av5
-            device_name: ZTE ZXHN G7615AV5
-            # 上游标注为【测试/未实机验证】机型。FIT 走 nand-ubi 模板，
-            # 与 F7005MV3 同布局，无 31.5MiB 槽位限制，可开 initramfs 救砖。
-            # 带 MT7916 Wi-Fi，本构建用 mt76 开源驱动（见下方条件配置）。
-            initramfs: "true"
+          # AV5（zte_g7615av5）暂不构建：
+          # 其 MT7916 WiFi 走 mt76 时，mac80211 backports 6.18.55 与
+          # Linux 7.3.7 内核 API 不兼容（ieee80211_ptr 等成员被移除），
+          # 编译必定失败；闭源 mtwifi 又未经实机验证。待有真机再单独验证。
 
     steps:
       - name: 检出本仓库
@@ -385,19 +383,12 @@ jobs:
           echo "# CONFIG_RUBY_ENABLE_YJIT is not set" >> .config
           echo "# CONFIG_RUBY_ENABLE_ZJIT is not set" >> .config
 
-          # ===== AV5 专用：MT7916 Wi-Fi（mt76 开源驱动）=====
-          # 上游对 WiFi 机型默认不带驱动，需手动二选一追加。这里选方式 A
-          # 开源 mt76（kmod-mt7915e + mt7916-firmware + wpad-openssl），
-          # 与方式 B 的 kmod-zte-mt7916-mtwifi 互斥，不能同时开。
-          # 注意：上游明确标注 AV5 未实机验证，WiFi 部分若有 bug 需真机反馈。
-          if [ "${{ matrix.device }}" = "zte_g7615av5" ]; then
-            echo "CONFIG_PACKAGE_kmod-mt7915e=y" >> .config
-            echo "CONFIG_PACKAGE_kmod-mt7916-firmware=y" >> .config
-            echo "CONFIG_PACKAGE_wpad-openssl=y" >> .config
-            echo "CONFIG_PACKAGE_zte-mtwifi-support=y" >> .config
-            # 关闭与 wpad-openssl 互斥的默认 wpad，避免选冲突
-            echo "# CONFIG_PACKAGE_wpad-basic-mbedtls is not set" >> .config
-            echo "AV5: 已追加 mt76 开源 Wi-Fi 驱动，配置 wpad-openssl"
+          # ===== AV5 WiFi 配置已移除 =====
+          # AV5 暂不构建（见矩阵注释）。此前追加的 mt76（kmod-mt7915e +
+          # mt7916-firmware + wpad-openssl）在 Linux 7.3.7 上会拉入
+          # mac80211 backports 6.18.55，与内核 API 不兼容，编译必失败。
+          # 恢复 AV5 时二选一：闭源 kmod-zte-mt7916-mtwifi（走内核树内
+          # cfg80211），或先用纯有线配置验证基础功能。
           fi
 
           # ===== Prism 控制端口：保持上游默认 9090 =====
