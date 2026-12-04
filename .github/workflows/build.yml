@@ -211,6 +211,12 @@ jobs:
         # 本段较长，若并入“生成编译配置”会触发
         # “Exceeded max expression length 21000”，整个 workflow 直接失效。
         run: |
+          # 关键：本步的 PRISM_PKG 等路径是相对 openwrt/ 源码树的。之前漏了
+          # cd openwrt，导致 provider 预置/软链/升级钩子全部静默跳过（根目录下
+          # 没有 package/）。补上后本步所有修补才真正生效。
+          cd openwrt
+          PATCH_SRC="$GITHUB_WORKSPACE/prism-patch"
+
           # ===== Prism 控制端口：保持上游默认 9090 =====
           # 之前为避开 OpenClash 默认控制端口，把 ctrl_port 改成了 9091。
           # 现已恢复上游默认 9090，不再做任何替换。
@@ -418,6 +424,67 @@ jobs:
             fi
           else
             echo "[prism] prism.sh 无需修补（无 providers 排除或文件缺失）"
+          fi
+
+          # ===== Prism 固化：重导订阅后自动本地化 rule-providers =====
+          # 上面三层（预置文件/软链/升级保留）解决了"文件在、读得到、刷不丢"，
+          # 但用户一旦在 LuCI 重新导入订阅，profile 里的 provider 又会变回
+          # type: http + jsdelivr url，启动时联网拉取超时 → 全网黑洞。
+          # 这里把自动本地化逻辑固化进 prism-ctl：生成 config.yaml 时扫描
+          # rule-providers，把能匹配本地预置文件的远程 provider 改写为
+          # type: file + path: ./providers/xxx，无论订阅怎么导入都自动生效。
+          LOCAL_AWK_SRC="$PATCH_SRC/prism-localize-providers.awk"
+          LOCAL_AWK_DST="$PRISM_PKG/root/usr/libexec/prism/prism-localize-providers.awk"
+          if [ -f "$LOCAL_AWK_SRC" ] && [ -d "$PRISM_PKG/root/usr/libexec/prism" ]; then
+            cp -f "$LOCAL_AWK_SRC" "$LOCAL_AWK_DST"
+            echo "[prism] 已放入本地化脚本 prism-localize-providers.awk"
+            # Makefile 加安装项（幂等）
+            python3 - "$PRISM_PKG/Makefile" "$PRISM_PKG/root/usr/libexec/prism/prism-ctl" <<'PYEOF'
+          import sys
+          mk_path, ctl_path = sys.argv[1], sys.argv[2]
+
+          # --- Makefile: 安装 awk 到 /usr/libexec/prism ---
+          mk = open(mk_path).read()
+          if 'prism-localize-providers.awk' not in mk:
+              anchor = '\t$(INSTALL_BIN) ./root/usr/libexec/prism/prism-ctl $(1)/usr/libexec/prism/prism-ctl'
+              ins = anchor + '\n\t$(INSTALL_DATA) ./root/usr/libexec/prism/prism-localize-providers.awk $(1)/usr/libexec/prism/prism-localize-providers.awk'
+              if anchor in mk:
+                  open(mk_path, 'w').write(mk.replace(anchor, ins, 1))
+                  print('[prism] Makefile 已注入本地化脚本安装项')
+              else:
+                  print('[prism][warn] Makefile 锚点未找到，本地化脚本不会随包安装')
+          else:
+              print('[prism] Makefile 已含本地化脚本安装项，跳过')
+
+          # --- prism-ctl: 在 write_runtime_yaml_to 末尾注入本地化调用 ---
+          ctl = open(ctl_path).read()
+          if 'prism-localize-hook' not in ctl:
+              anchor = '\trm -f "$crules_file"\n\tmv -f "$out" "$dst_yaml"'
+              hook = (
+                  '\trm -f "$crules_file"\n'
+                  '\t# prism-localize-hook: 生成 config.yaml 后自动把远程 http provider\n'
+                  '\t# 按本地预置文件改写为 type:file + ./providers/xxx，避免重导订阅后\n'
+                  '\t# 联网拉 jsdelivr 超时导致 TUN 建不起来（全网黑洞）。\n'
+                  '\tif [ -f /usr/libexec/prism/prism-localize-providers.awk ]; then\n'
+                  '\t\tawk -v pdir="${CFG_STORAGE}/providers" -f /usr/libexec/prism/prism-localize-providers.awk \\\n'
+                  '\t\t\t"$out" > "${out}.loc.$$" 2>/dev/null && mv -f "${out}.loc.$$" "$out" || true\n'
+                  '\tfi\n'
+                  '\tmv -f "$out" "$dst_yaml"'
+              )
+              if anchor in ctl:
+                  open(ctl_path, 'w').write(ctl.replace(anchor, hook, 1))
+                  print('[prism] prism-ctl 已注入本地化调用')
+              else:
+                  print('[prism][warn] prism-ctl 锚点未找到，本地化调用未注入')
+          else:
+              print('[prism] prism-ctl 已含本地化调用，跳过')
+          PYEOF
+            echo "=== 校验注入结果 ==="
+            grep -n 'prism-localize' "$PRISM_PKG/Makefile" | head -3 || echo "[warn] Makefile 无注入"
+            grep -n 'prism-localize-hook' "$PRISM_CTL" | head -3 || echo "[warn] prism-ctl 无注入"
+            sh -n "$PRISM_CTL" && echo "[prism] prism-ctl 语法 OK" || echo "[warn] prism-ctl 语法异常"
+          else
+            echo "[prism][warn] 本地化脚本源缺失或包目录不存在，跳过"
           fi
 
       - name: 生成编译配置
