@@ -106,76 +106,26 @@ jobs:
           echo "SOURCECOMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
           echo "更新后提交: $(git rev-parse --short HEAD)"
 
-      - name: 为 F7005MV3 补 LED 设备树节点
-        # 上游从加入 F7005MV3 支持起，DTS 就没有 leds 节点，导致
-        # /sys/class/leds/ 全空、面板灯与 PON 灯全灭。内核已内建
-        # CONFIG_LEDS_GPIO=y，无需额外包，补 DTS 节点即可。
-        # 引脚来源：原厂 bspdriver.ko 反汇编 + sysfs 逐个点亮实测确认。
-        if: matrix.device == 'zte_f7005mv3'
+      - name: 校验上游 LED 设备树节点
+        # 2026-12-03 上游 #48 已把 F7005MV3 的 8 个面板灯合并进 DTS
+        # （led-power / led-pon / led-usb1 / led-usb2 / led-lan1..4），
+        # 2026-12-04 #55 又补齐了 SG350H 的 PON / LOS / INTERNET 灯。
+        # 本仓不再自行插入节点，只做只读校验：缺灯时告警，但不中断构建。
         run: |
           cd openwrt
-          DTS="target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7005mv3.dts"
-          [ -f "$DTS" ] || { echo "!! 找不到 DTS: $DTS"; exit 1; }
-          if grep -q 'compatible = "gpio-leds"' "$DTS"; then
-            echo "[leds] 上游已含 gpio-leds 节点，跳过"
-          else
-            cat > /tmp/f7005-leds.dtsi <<'LEDS_EOF'
-
-          /* F7005MV3 panel LEDs - stock bspdriver.ko disasm + sysfs probe */
-          leds {
-              compatible = "gpio-leds";
-
-              power {
-                  label = "f7005mv3:white:power";
-                  gpios = <&gpio2 6 GPIO_ACTIVE_LOW>;
-                  default-state = "on";
-              };
-
-              pon {
-                  label = "f7005mv3:green:pon";
-                  gpios = <&gpio3 14 GPIO_ACTIVE_LOW>;
-                  default-state = "on";
-              };
-
-              /* usb1 = USB2.0 port, usb2 = USB3.0 port (confirmed on device) */
-              usb1 {
-                  label = "f7005mv3:blue:usb1";
-                  gpios = <&gpio2 5 GPIO_ACTIVE_LOW>;
-                  linux,default-trigger = "usbport";
-                  trigger-sources = <&usb2_port1>;
-              };
-
-              usb2 {
-                  label = "f7005mv3:blue:usb2";
-                  gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
-                  linux,default-trigger = "usbport";
-                  trigger-sources = <&usb3_port1>;
-              };
-
-              lan1 { label = "f7005mv3:green:lan1"; gpios = <&gpio4 2 GPIO_ACTIVE_LOW>; };
-              lan2 { label = "f7005mv3:green:lan2"; gpios = <&gpio4 3 GPIO_ACTIVE_LOW>; };
-              lan3 { label = "f7005mv3:green:lan3"; gpios = <&gpio4 4 GPIO_ACTIVE_LOW>; };
-              lan4 { label = "f7005mv3:green:lan4"; gpios = <&gpio4 5 GPIO_ACTIVE_LOW>; };
-          };
-
-          LEDS_EOF
-            cp "$DTS" /tmp/f7005.dts.bak
-            awk '
-              /compatible = "zte,f7005mv3", "zte,zx279133";/ && !done {
-                print
-                while ((getline line < "/tmp/f7005-leds.dtsi") > 0) print line
-                close("/tmp/f7005-leds.dtsi")
-                done=1
-                next
-              }
-              { print }
-            ' /tmp/f7005.dts.bak > "$DTS" || cp /tmp/f7005.dts.bak "$DTS"
-            grep -q 'compatible = "gpio-leds"' "$DTS" || {
-              echo "!! leds 节点插入失败，回滚"; cp /tmp/f7005.dts.bak "$DTS"; exit 1;
-            }
-            echo "[leds] 已插入 8 个 LED (power/pon/usb1/usb2/lan1-4)"
-            grep -m1 -A2 'leds {' "$DTS"
-          fi
+          for D in \
+            target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7005mv3.dts \
+            target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-star-sg350h.dts; do
+            if [ ! -f "$D" ]; then
+              echo "[leds] 跳过（文件不存在）: $D"
+              continue
+            fi
+            if grep -q 'compatible = "gpio-leds"' "$D"; then
+              echo "[leds] $(basename "$D"): $(grep -oE 'led[-_][a-z0-9]+' "$D" | sort -u | tr '\n' ' ')"
+            else
+              echo "::warning::$(basename "$D") 不含 gpio-leds，面板灯可能全灭"
+            fi
+          done
 
       - name: 启用全部 CPU 调频策略
         run: |
@@ -450,26 +400,21 @@ jobs:
             echo "AV5: 已追加 mt76 开源 Wi-Fi 驱动，配置 wpad-openssl"
           fi
 
-          # ===== Prism 默认端口调整 =====
-          # 上游 /etc/config/prism 的 ctrl_port 默认 9090，与 OpenClash 默认
-          # 控制端口相同。虽然 Prism 默认 enabled='0' 不会同时运行，但手动
-          # 切换时若忘记停 OpenClash，两者会抢 9090 导致都起不来。
-          # 直接改包内配置文件（该文件由 Makefile 的 INSTALL_CONF 安装，
-          # 改它一定生效），而非新增 uci-defaults 文件——上游 Makefile 只
-          # 显式安装 99-prism-ucitrack，新增文件不会被装进镜像。
+          # ===== Prism 控制端口：保持上游默认 9090 =====
+          # 之前为避开 OpenClash 默认控制端口，把 ctrl_port 改成了 9091。
+          # 现已恢复上游默认 9090，不再做任何替换。
+          # 这里只做一次只读校验：确认包内配置确实是 9090；若上游改了默认值
+          # 会打印实际值提醒，但不中断构建。
           PRISM_CFG="package/fxfall/luci-app-prism/root/etc/config/prism"
           if [ -f "$PRISM_CFG" ]; then
             if grep -q "option ctrl_port '9090'" "$PRISM_CFG"; then
-              sed -i "s/option ctrl_port '9090'/option ctrl_port '9091'/" "$PRISM_CFG"
-              echo "[patch] Prism ctrl_port 已改为 9091"
+              echo "[check] Prism ctrl_port = 9090（上游默认，未修改）"
             else
-              echo "[patch] Prism ctrl_port 非默认 9090，跳过"
+              echo "[warn] Prism ctrl_port 不是 9090，上游默认值可能已变更："
+              grep -n "ctrl_port" "$PRISM_CFG" || true
             fi
-            grep -n "ctrl_port" "$PRISM_CFG"
-            # 自检：必须能读到新值
-            grep -q "option ctrl_port '9091'" "$PRISM_CFG" || { echo "!! ctrl_port 修改失败"; exit 1; }
           else
-            echo "[patch] 未找到 Prism 配置，跳过端口调整"
+            echo "[warn] 未找到 Prism 配置，跳过端口检查"
           fi
 
           # ===== 修补 cpufreq 服务（上游 bug）=====
