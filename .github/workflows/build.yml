@@ -210,6 +210,42 @@ jobs:
             echo "!! 未找到 $QMF"; exit 1
           fi
 
+      - name: 修复 Prism stop 死循环
+        # 上游 2ba99e3bd9 的 prism-ctl 在 setup/teardown 路径有 8 处
+        # `while ip rule del ...; do :; done` 无界循环：规则删不掉时
+        # 无限卡死，stop 连 Ctrl+C 都打不断。这里统一改成有界循环
+        # （最多 64 次），正常场景行为不变，异常时兜底退出。
+        run: |
+          cd openwrt
+          CTL=package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
+          if [ ! -f "$CTL" ]; then
+            echo "!! 未找到 $CTL"; exit 1
+          fi
+          python3 - "$CTL" <<'PYEOF'
+          import re, sys
+          p = sys.argv[1]
+          s = open(p).read()
+          if '_prism_del_n' in s:
+              print('[prism-stopfix] 已打过补丁，跳过')
+              sys.exit(0)
+          pat = re.compile(r'while (ip(?: -6)? rule del pref "\$[A-Z_]+") 2>/dev/null; do :; done')
+          def repl(m):
+              return ('_prism_del_n=0; while [ "$_prism_del_n" -lt 64 ] && '
+                      + m.group(1) + ' 2>/dev/null; '
+                      'do _prism_del_n=$((_prism_del_n + 1)); done')
+          s2, n = pat.subn(repl, s)
+          if n == 0:
+              print('[prism-stopfix] !! 未找到无界循环（上游结构可能已变）'); sys.exit(2)
+          open(p, 'w').write(s2)
+          print('[prism-stopfix] 修补 %d 处无界循环' % n)
+          if n != 8:
+              print('[prism-stopfix] 警告：预期 8 处，实际 %d 处' % n)
+          PYEOF
+          sh -n "$CTL" || { echo "!! 修补后 prism-ctl 语法错误"; exit 1; }
+          echo "=== 修补结果 ==="
+          echo "有界循环数: $(grep -c '_prism_del_n=0' "$CTL")"
+          echo "残留无界循环: $(grep -c 'while ip .*rule del.*do :; done' "$CTL")"
+
       - name: 生成编译配置
         run: |
           cd openwrt
