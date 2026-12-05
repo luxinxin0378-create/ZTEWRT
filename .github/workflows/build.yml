@@ -47,10 +47,14 @@ jobs:
             # 正是 Run#2 打包失败的原因。现在只产出 initramfs.itb，
             # 不存在构建期体积上限，可以安全开启。
             initramfs: "true"
-          # AV5（zte_g7615av5）暂不构建：
-          # 其 MT7916 WiFi 走 mt76 时，mac80211 backports 6.18.55 与
-          # Linux 7.3.7 内核 API 不兼容（ieee80211_ptr 等成员被移除），
-          # 编译必定失败；闭源 mtwifi 又未经实机验证。待有真机再单独验证。
+          - device: zte_g7615av5
+            device_name: ZTE G7615AV5
+            # AV5 的 MT7916 WiFi 已改用上游新增的 zte-mt7916-mtwifi
+            # （7.6.7.3，已移植到 Linux 7.3），走内核树内 cfg80211，
+            # 绕开 mt76/mac80211 backports 6.18.55 与 7.3.7 的 API 不兼容。
+            # 与 F7005MV3 同用 zte-xgpon-onu-nand-ubi 模板、KERNEL_SIZE 16MiB，
+            # initramfs.itb 是 TTL 内存引导救砖必需，保持开启。
+            initramfs: "true"
 
     steps:
       - name: 检出本仓库
@@ -383,12 +387,18 @@ jobs:
           echo "# CONFIG_RUBY_ENABLE_YJIT is not set" >> .config
           echo "# CONFIG_RUBY_ENABLE_ZJIT is not set" >> .config
 
-          # ===== AV5 WiFi 配置已移除 =====
-          # AV5 暂不构建（见矩阵注释）。此前追加的 mt76（kmod-mt7915e +
-          # mt7916-firmware + wpad-openssl）在 Linux 7.3.7 上会拉入
-          # mac80211 backports 6.18.55，与内核 API 不兼容，编译必失败。
-          # 恢复 AV5 时二选一：闭源 kmod-zte-mt7916-mtwifi（走内核树内
-          # cfg80211），或先用纯有线配置验证基础功能。
+          # ===== AV5 WiFi：上游闭源 mtwifi（已移植 Linux 7.3）=====
+          # 只对 zte_g7615av5 生效；F7005MV3/SG350H 无 WiFi，不受影响。
+          # zte-mt7916-mtwifi 走内核树内 cfg80211，CONFLICTS=kmod-mt7915e，
+          # 因此显式关闭 mt76/cfg80211 主线栈，避免两套栈抢设备。
+          if [ "${{ matrix.device }}" = "zte_g7615av5" ]; then
+            echo "[av5] 启用 zte-mt7916-mtwifi（闭源驱动，Linux 7.3 移植版）"
+            echo "CONFIG_PACKAGE_kmod-zte-mt7916-mtwifi=y" >> .config
+            echo "CONFIG_PACKAGE_zte-mtwifi-support=y" >> .config
+            echo "CONFIG_PACKAGE_luci-app-zte-mtwifi=y" >> .config
+            echo "# CONFIG_PACKAGE_kmod-mt7915e is not set" >> .config
+            echo "# CONFIG_PACKAGE_kmod-cfg80211 is not set" >> .config
+          fi
 
           # ===== 修补 cpufreq 服务（上游 bug）=====
           # 包位于 package/emortal/cpufreq（ZWRT 自带），不是 luci feed。
@@ -475,6 +485,8 @@ jobs:
           grep -E "PACKAGE_kmod-pcie_mhi=|PACKAGE_qmodem_INCLUDE_ADD_PCI_SUPPORT=" .config && echo "!! 仍被选中" || echo "OK：未选中"
           echo "=== rust 依赖（应全空）==="
           grep -E "(SHADOWSOCKS_RUST|shadowsocks-rust|PACKAGE_rust=|dns2socks-rust)" .config || echo "OK：无 rust 依赖"
+          echo "=== AV5 WiFi 配置（仅 AV5 应有输出）==="
+          grep -E "PACKAGE_(kmod-zte-mt7916-mtwifi|zte-mtwifi-support|luci-app-zte-mtwifi)=" .config || echo "（非 AV5 设备，符合预期）"
 
       - name: 下载源码包
         run: |
