@@ -210,11 +210,14 @@ jobs:
             echo "!! 未找到 $QMF"; exit 1
           fi
 
-      - name: 修复 Prism stop 死循环
-        # 上游 2ba99e3bd9 的 prism-ctl 在 setup/teardown 路径有 8 处
-        # `while ip rule del ...; do :; done` 无界循环：规则删不掉时
-        # 无限卡死，stop 连 Ctrl+C 都打不断。这里统一改成有界循环
-        # （最多 64 次），正常场景行为不变，异常时兜底退出。
+      - name: 修复 Prism 已知缺陷（stop 死循环 + 高 CPU）
+        # 缺陷 1（stop 死循环）：prism-ctl 在 setup/teardown 路径有 8 处
+        #   `while ip rule del ...; do :; done` 无界循环：规则删不掉时
+        #   无限卡死，stop 连 Ctrl+C 都打不断。改成有界循环（最多 64 次），
+        #   正常场景行为不变，异常时兜底退出。
+        # 缺陷 2（持续高 CPU，上游 issue #79）：三处 `_has_multifd` 探测
+        #   `printf ok 10>&- 2>/dev/null || true` 在 BusyBox ash 上卡死，
+        #   shell 子进程持续 R 状态烧 CPU。去掉 `2>/dev/null` 即可。
         run: |
           cd openwrt
           CTL=package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
@@ -242,9 +245,46 @@ jobs:
               print('[prism-stopfix] 警告：预期 8 处，实际 %d 处' % n)
           PYEOF
           sh -n "$CTL" || { echo "!! 修补后 prism-ctl 语法错误"; exit 1; }
-          echo "=== 修补结果 ==="
+          echo "=== stop 死循环修补结果 ==="
           echo "有界循环数: $(grep -c '_prism_del_n=0' "$CTL")"
           echo "残留无界循环: $(grep -c 'while ip .*rule del.*do :; done' "$CTL")"
+
+          # 缺陷 2：issue #79 的 BusyBox ash 多位 FD 探测卡死（持续高 CPU）。
+          # 三处文件里的 `printf ok 10>&- 2>/dev/null || true` 改为
+          # `printf ok 10>&- || true`，去掉会导致 ash 卡住的 2>/dev/null。
+          python3 - <<'PYEOF'
+          import os
+          files = [
+              'package/fxfall/luci-app-prism/root/etc/init.d/prism',
+              'package/fxfall/luci-app-prism/root/etc/hotplug.d/net/95-prism',
+              'package/fxfall/luci-app-prism/root/usr/libexec/prism/fw4-include.sh',
+          ]
+          old = 'printf ok 10>&- 2>/dev/null || true'
+          new = 'printf ok 10>&- || true'
+          total = 0
+          for f in files:
+              if not os.path.isfile(f):
+                  print('[prism-cpufix] 跳过不存在: %s' % f)
+                  continue
+              s = open(f).read()
+              if old not in s:
+                  print('[prism-cpufix] 已修补或无目标: %s' % f)
+                  continue
+              n = s.count(old)
+              open(f, 'w').write(s.replace(old, new))
+              total += n
+              print('[prism-cpufix] 修补 %d 处: %s' % (n, f))
+          print('[prism-cpufix] 共修补 %d 处' % total)
+          if total == 0:
+              print('[prism-cpufix] 警告：未命中任何目标')
+          PYEOF
+          for f in package/fxfall/luci-app-prism/root/etc/init.d/prism \
+                   package/fxfall/luci-app-prism/root/etc/hotplug.d/net/95-prism \
+                   package/fxfall/luci-app-prism/root/usr/libexec/prism/fw4-include.sh; do
+            [ -f "$f" ] && sh -n "$f" || { echo "!! 语法错误: $f"; exit 1; }
+          done
+          echo "=== 高 CPU 修补结果 ==="
+          echo "残留问题探测: $(grep -rl 'printf ok 10>&- 2>/dev/null || true' package/fxfall/luci-app-prism/ | wc -l) 个文件"
 
       - name: 生成编译配置
         run: |
