@@ -564,6 +564,27 @@ jobs:
           echo "=== AV5 WiFi 配置（仅 AV5 应有输出）==="
           grep -E "PACKAGE_(kmod-zte-mt7916-mtwifi|zte-mtwifi-support|luci-app-zte-mtwifi)=" .config || echo "（非 AV5 设备，符合预期）"
 
+      - name: 注入 CPU 超频失败看门狗（连续重启自动回退默认频率）
+        run: |
+          cd openwrt
+          # 用 OpenWrt 标准 files/ 覆盖机制把脚本塞进 rootfs，
+          # 不改动上游源码包，避免 make defconfig 时被清理。
+          mkdir -p files/etc/init.d
+          cp ../cpufreq-failsafe.init files/etc/init.d/cpufreq-failsafe
+          chmod 755 files/etc/init.d/cpufreq-failsafe
+          # 开机自启：rc.common 脚本靠 /etc/rc.d/Sxx 软链启用。
+          # START=14，早于 cpufreq 的 START=15，保证先回退再应用频率。
+          mkdir -p files/etc/rc.d
+          ln -sf ../init.d/cpufreq-failsafe files/etc/rc.d/S14cpufreq-failsafe
+          # 自检：脚本到位、可执行、软链正确、关键参数无误
+          grep -q 'THRESHOLD=3' files/etc/init.d/cpufreq-failsafe || { echo "!! 看门狗脚本不完整"; exit 1; }
+          grep -q 'DEF_MAX="1000000"' files/etc/init.d/cpufreq-failsafe || { echo "!! 默认频率参数缺失"; exit 1; }
+          [ -x files/etc/init.d/cpufreq-failsafe ] || { echo "!! 脚本不可执行"; exit 1; }
+          [ -L files/etc/rc.d/S14cpufreq-failsafe ] || { echo "!! 自启软链缺失"; exit 1; }
+          sh -n files/etc/init.d/cpufreq-failsafe || { echo "!! 脚本语法错误"; exit 1; }
+          echo "=== 看门狗注入结果 ==="
+          ls -l files/etc/init.d/cpufreq-failsafe files/etc/rc.d/S14cpufreq-failsafe
+
       - name: 下载源码包
         run: |
           cd openwrt

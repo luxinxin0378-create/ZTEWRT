@@ -1,0 +1,76 @@
+#!/bin/sh /etc/rc.common
+#
+# cpufreq 超频失败看门狗（failsafe）
+#
+# 背景：用户在 LuCI 里把 CPU 频率超得过高，ZX279133 启动后不稳定、反复重启；
+#       超频值存于 /etc/config/cpufreq，重启后依然生效，形成"越重启越超频"的
+#       死循环，用户根本来不及进系统把频率改回来。
+#
+# 原理：每次开机计数 +1；后台守护在系统连续稳定运行满 STABLE_SECONDS 后把
+#       计数清零。若计数达到 THRESHOLD，说明连续多次启动都没能撑过稳定窗口，
+#       判定为超频导致的不稳定 —— 自动把 CPU 频率恢复为平台安全默认值，
+#       打破死循环，并清零计数。
+#
+# 启动顺序：START=14，早于 cpufreq 的 START=15 —— 先恢复配置，
+#           再让 cpufreq 用恢复后的配置把频率写进 sysfs。
+# 不自动重启：恢复后当前会话不中断，用户可从日志看到整个过程。
+
+START=14
+
+COUNT_FILE="/etc/.cpufreq-failsafe-count"
+THRESHOLD=3
+STABLE_SECONDS=300
+
+# 平台安全默认，与上游 package/emortal/cpufreq/files/cpufreq.uci 中
+# zte/zx279133 分支一致：schedutil / 500000 / 1000000
+DEF_GOVERNOR="schedutil"
+DEF_MIN="500000"
+DEF_MAX="1000000"
+
+start() {
+	local count=0
+	if [ -f "$COUNT_FILE" ]; then
+		count=$(cat "$COUNT_FILE" 2>/dev/null)
+	fi
+	case "$count" in
+		''|*[!0-9]*) count=0 ;;
+	esac
+	count=$((count + 1))
+	echo "$count" > "$COUNT_FILE"
+
+	# 后台守护：只有真正稳定运行满窗口才清零计数；中途重启会杀死它，
+	# 因此计数得以保留，从而实现"连续短命启动"的检测。
+	# nohup 保证开机 rc 脚本退出后守护进程仍存活。
+	nohup sh -c "sleep '$STABLE_SECONDS'; echo 0 > '$COUNT_FILE'" >/dev/null 2>&1 &
+
+	logger -t cpufreq-failsafe "开机计数=$count（阈值=$THRESHOLD，稳定窗口=${STABLE_SECONDS}s）"
+
+	[ "$count" -lt "$THRESHOLD" ] && return 0
+
+	logger -t cpufreq-failsafe "连续 ${count} 次异常重启，判定超频失败，恢复默认频率 ${DEF_GOVERNOR}/${DEF_MIN}-${DEF_MAX}"
+
+	# 1) 持久配置：改回安全默认（cpufreq START=15 会读取并应用）
+	uci -q set cpufreq.cpufreq.governor0="$DEF_GOVERNOR"
+	uci -q set cpufreq.cpufreq.minfreq0="$DEF_MIN"
+	uci -q set cpufreq.cpufreq.maxfreq0="$DEF_MAX"
+	uci -q set cpufreq.global.set=1
+	uci -q commit cpufreq
+
+	# 2) 立即生效：先写上下限再写 governor，避免 governor 首次频率请求用到超频值
+	for policy in /sys/devices/system/cpu/cpufreq/policy[0-9]*; do
+		[ -d "$policy" ] || continue
+		[ -w "$policy/scaling_max_freq" ] || continue
+		echo "$DEF_MIN" > "$policy/scaling_min_freq" 2>/dev/null
+		echo "$DEF_MAX" > "$policy/scaling_max_freq" 2>/dev/null
+		echo "$DEF_GOVERNOR" > "$policy/scaling_governor" 2>/dev/null
+	done
+
+	echo 0 > "$COUNT_FILE"
+	logger -t cpufreq-failsafe "已恢复默认频率并清零启动计数"
+	return 0
+}
+
+stop() {
+	# 不删除计数文件，避免破坏状态
+	return 0
+}
