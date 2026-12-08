@@ -83,6 +83,30 @@ jobs:
             subversion swig texinfo vim wget xmlto xxd zlib1g-dev zstd
           sudo pip3 install --quiet pyelftools || true
 
+      - name: 获取上游源码提交号（用于缓存 key）
+        id: srcver
+        run: |
+          SHA=$(git ls-remote "$REPO_URL" "refs/heads/$REPO_BRANCH" | awk '{print $1}')
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "上游 $REPO_BRANCH 提交: ${SHA:0:12}"
+
+      - name: 恢复编译缓存（ccache + 源码包）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.ccache
+            openwrt-dl
+          key: zwrt-cache-${{ matrix.device }}-${{ steps.srcver.outputs.sha }}
+          restore-keys: |
+            zwrt-cache-${{ matrix.device }}-
+
+      - name: 配置 ccache
+        run: |
+          mkdir -p ~/.ccache openwrt-dl
+          ccache -M 3G
+          ccache -z
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+
       - name: 克隆 ZWRT 源码
         run: |
           git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
@@ -589,6 +613,15 @@ jobs:
           echo "=== 看门狗注入结果 ==="
           ls -l files/etc/init.d/cpufreq-failsafe files/etc/rc.d/S14cpufreq-failsafe
 
+      - name: 复用源码包下载缓存
+        run: |
+          cd openwrt
+          if [ -d ../openwrt-dl ] && [ "$(ls -A ../openwrt-dl 2>/dev/null | wc -l)" -gt 0 ]; then
+            echo "复用已缓存源码包: $(ls ../openwrt-dl | wc -l) 个"
+            cp -an ../openwrt-dl/* dl/ 2>/dev/null || true
+          fi
+          mkdir -p ../openwrt-dl
+
       - name: 下载源码包
         run: |
           cd openwrt
@@ -628,6 +661,16 @@ jobs:
             done
             exit 1
           fi
+
+      - name: 保存源码包到缓存 & ccache 统计
+        run: |
+          cd openwrt
+          echo "=== ccache 命中统计 ==="
+          ccache -s 2>/dev/null || true
+          echo "=== 同步源码包到缓存目录 ==="
+          mkdir -p ../openwrt-dl
+          [ -d dl ] && cp -an dl/* ../openwrt-dl/ 2>/dev/null || true
+          echo "缓存源码包: $(ls ../openwrt-dl 2>/dev/null | wc -l) 个"
 
       - name: 整理产物
         run: |
