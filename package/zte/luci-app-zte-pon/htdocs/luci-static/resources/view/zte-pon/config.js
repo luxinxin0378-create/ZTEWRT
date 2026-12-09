@@ -75,6 +75,20 @@ function validSn(section_id, value) {
 	return _('Enter a 12-character SN (e.g. STAR147BB740) or 16-character hex SN.');
 }
 
+function validDdmOffset(section_id, value) {
+	if (value === null || value === undefined || value === '')
+		return true;
+	var s = String(value).trim();
+	if (!s)
+		return true;
+	if (!/^[+-]?(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(s))
+		return _('Enter a numeric offset in dB between -20 and +20 (up to 2 decimal places).');
+	var num = Number(s);
+	if (!isFinite(num) || num < -20 || num > 20)
+		return _('Offset must be between -20 and +20 dB.');
+	return true;
+}
+
 function validMac(section_id, value) {
 	if (!value)
 		return true;
@@ -314,6 +328,20 @@ return view.extend({
 		o.placeholder = _('Auto-detect');
 		o.rmempty = true;
 
+		o = s.taboption('general', form.Value, 'ddm_rx_offset', _('RX Optical Power Offset (dB)'),
+			_('Optional DDM display/OMCI compensation offset (-20 to +20 dB) to align raw SFF-8472 A2h readings with OEM or an optical power meter.'));
+		o.placeholder = '0';
+		o.default = '0';
+		o.validate = validDdmOffset;
+		o.rmempty = true;
+
+		o = s.taboption('general', form.Value, 'ddm_tx_offset', _('TX Optical Power Offset (dB)'),
+			_('Optional DDM display/OMCI compensation offset (-20 to +20 dB) to align raw SFF-8472 A2h readings with OEM or an optical power meter.'));
+		o.placeholder = '0';
+		o.default = '0';
+		o.validate = validDdmOffset;
+		o.rmempty = true;
+
 		o = s.taboption('general', form.Value, 'ge_ports', _('Reported UNI GE Ports'),
 			_('Number of PPTP Ethernet UNI ports advertised to the OLT over OMCI (1–8).'));
 		o.datatype = 'range(1,8)';
@@ -470,6 +498,17 @@ return view.extend({
 		o.value('cucc', _('China Unicom (CUCC)'));
 		o.value('standard', _('IEEE 802.3ah Standard'));
 		o.default = 'ctc';
+		o.rmempty = true;
+
+		o = s.taboption('identity', form.ListValue, 'epon_auth_mode', _('EPON Authentication Mode'),
+			_('Controls CTC Extended OAM 0x05 authentication. Auto sends LOID when set or declines with NAK when empty; MAC-only keeps CTC Churning/VLAN active while skipping LOID auth and 60s silence.'));
+		o.depends('mode', 'epon');
+		o.depends('mode', '10gepon_asym');
+		o.depends('mode', '10gepon_sym');
+		o.value('auto', _('Auto (LOID if configured, else MAC NAK)'));
+		o.value('loid', _('CTC LOID + Password'));
+		o.value('mac', _('MAC-only (skip CTC LOID & 60s silence)'));
+		o.default = 'auto';
 		o.rmempty = true;
 
 		o = s.taboption('identity', form.Value, 'ctc_oui', _('EPON Extended OAM OUI'),

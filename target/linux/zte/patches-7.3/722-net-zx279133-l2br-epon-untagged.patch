@@ -78,7 +78,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  	struct zx279133_l2br_obs_ent l2br_obs_cache[ZX279133_L2BR_OBS_CACHE_SZ];
 --- a/drivers/net/ethernet/zte/zx279133-pon.c
 +++ b/drivers/net/ethernet/zte/zx279133-pon.c
-@@ -308,6 +308,37 @@
+@@ -309,6 +309,37 @@
  MODULE_PARM_DESC(pon_tx_pcp_queue,
  		 "Map 802.1p PCP into USCH TX queue [18:16] on slowpath (default false: flat Q0 pre-32M)");
  
@@ -116,7 +116,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  static int initial_mode = -1;
  module_param(initial_mode, int, 0444);
  MODULE_PARM_DESC(initial_mode,
-@@ -4710,6 +4741,24 @@
+@@ -4881,6 +4912,24 @@
  		if (!zx279133_pon_epon_tx_ready(pon))
  			return -EAGAIN;
  		llid = (u8)READ_ONCE(pon->pon_onu_id);
