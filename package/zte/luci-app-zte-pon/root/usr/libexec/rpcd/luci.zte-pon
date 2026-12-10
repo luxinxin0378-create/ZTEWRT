@@ -7,34 +7,41 @@
 
 MGR="/usr/sbin/zte-pon-mgr"
 
-emit_json_escaped_file() {
-	tr -d '\000-\010\013\014\016-\037' < "$1" | awk '
-		BEGIN { ORS = "" }
+emit_json_escaped_stream() {
+	tr -d '\000-\010\013\014\016-\037' | awk '
+		function esc_ch(s, ch, rep,    out, pos) {
+			out = ""
+			while ((pos = index(s, ch)) > 0) {
+				out = out substr(s, 1, pos - 1) rep
+				s = substr(s, pos + 1)
+			}
+			return out s
+		}
+		BEGIN {
+			ORS = ""
+			bs = sprintf("%c", 92)
+			dq = sprintf("%c", 34)
+			cr = sprintf("%c", 13)
+			tb = sprintf("%c", 9)
+		}
 		{
-			gsub(/\\/, "\\\\")
-			gsub(/"/, "\\\"")
-			gsub(/\r/, "\\r")
-			gsub(/\t/, "\\t")
+			s = esc_ch($0, bs, bs bs)
+			s = esc_ch(s, dq, bs dq)
+			s = esc_ch(s, cr, bs "r")
+			s = esc_ch(s, tb, bs "t")
 			if (NR > 1)
-				printf "\\n"
-			printf "%s", $0
+				printf "%sn", bs
+			printf "%s", s
 		}
 	'
 }
 
+emit_json_escaped_file() {
+	emit_json_escaped_stream < "$1"
+}
+
 emit_json_escaped_str() {
-	printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037' | awk '
-		BEGIN { ORS = "" }
-		{
-			gsub(/\\/, "\\\\")
-			gsub(/"/, "\\\"")
-			gsub(/\r/, "\\r")
-			gsub(/\t/, "\\t")
-			if (NR > 1)
-				printf "\\n"
-			printf "%s", $0
-		}
-	'
+	printf '%s' "$1" | emit_json_escaped_stream
 }
 
 run_mgr() {

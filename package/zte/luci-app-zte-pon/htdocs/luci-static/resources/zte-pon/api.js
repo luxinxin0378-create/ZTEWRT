@@ -80,9 +80,12 @@ function parseJsonSafe(raw, fallback) {
 }
 
 function unwrapMgrResp(cmd, res) {
-	var code = (res && typeof res.code === 'number') ? res.code : 0;
-	var stdout = (res && typeof res.stdout === 'string') ? res.stdout : '';
-	var stderr = (res && typeof res.stderr === 'string') ? res.stderr.trim() : '';
+	if (!res || typeof res !== 'object' || typeof res.code !== 'number')
+		throw new Error(_('Invalid JSON response from zte-pon-mgr %s').format(cmd));
+
+	var code = res.code;
+	var stdout = (typeof res.stdout === 'string') ? res.stdout : '';
+	var stderr = (typeof res.stderr === 'string') ? res.stderr.trim() : '';
 
 	if (code !== 0) {
 		var msg = stderr || stdout.trim() || ('zte-pon-mgr ' + cmd + ' exited with code ' + code);
