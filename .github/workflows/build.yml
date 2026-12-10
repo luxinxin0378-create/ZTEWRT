@@ -49,9 +49,8 @@ jobs:
             initramfs: "true"
           - device: zte_g7615av5
             device_name: ZTE G7615AV5
-            # AV5 的 MT7916 WiFi 已改用上游新增的 zte-mt7916-mtwifi
-            # （7.6.7.3，已移植到 Linux 7.3），走内核树内 cfg80211，
-            # 绕开 mt76/mac80211 backports 6.18.55 与 7.3.7 的 API 不兼容。
+            # AV5 的 MT7916 WiFi 由上游 467752e9 起改用原生 mt76
+            # （kmod-mt7915e + mt7916 固件 + wpad-openssl），闭源 mtwifi 已移除。
             # 与 F7005MV3 同用 zte-xgpon-onu-nand-ubi 模板、KERNEL_SIZE 16MiB，
             # initramfs.itb 是 TTL 内存引导救砖必需，保持开启。
             initramfs: "true"
@@ -526,18 +525,13 @@ jobs:
           echo "# CONFIG_RUBY_ENABLE_YJIT is not set" >> .config
           echo "# CONFIG_RUBY_ENABLE_ZJIT is not set" >> .config
 
-          # ===== AV5 WiFi：上游闭源 mtwifi（已移植 Linux 7.3）=====
-          # 只对 zte_g7615av5 生效；F7005MV3/SG350H 无 WiFi，不受影响。
-          # zte-mt7916-mtwifi 走内核树内 cfg80211，CONFLICTS=kmod-mt7915e，
-          # 因此显式关闭 mt76/cfg80211 主线栈，避免两套栈抢设备。
-          if [ "${{ matrix.device }}" = "zte_g7615av5" ]; then
-            echo "[av5] 启用 zte-mt7916-mtwifi（闭源驱动，Linux 7.3 移植版）"
-            echo "CONFIG_PACKAGE_kmod-zte-mt7916-mtwifi=y" >> .config
-            echo "CONFIG_PACKAGE_zte-mtwifi-support=y" >> .config
-            echo "CONFIG_PACKAGE_luci-app-zte-mtwifi=y" >> .config
-            echo "# CONFIG_PACKAGE_kmod-mt7915e is not set" >> .config
-            echo "# CONFIG_PACKAGE_kmod-cfg80211 is not set" >> .config
-          fi
+          # ===== AV5 WiFi：上游原生 mt76（kmod-mt7915e）=====
+          # 上游 467752e9 (2026-12-10) 已将 G7615AV5 WiFi 从闭源 mtwifi
+          # 切换为原生 mac80211/mt76，并移除 zte-mt7916-mtwifi 等闭源包。
+          # 原生 WiFi 已由上游 DEVICE_PACKAGES 默认启用（kmod-mt7915e +
+          # kmod-mt7916-firmware + wpad-openssl + zte-wlan-caldata），
+          # 故此处不再注入任何 mtwifi 配置，也不得关闭 cfg80211/mt76。
+          # F7005MV3/SG350H 无 WiFi，不受影响。
 
           # ===== 修补 cpufreq 服务（上游 bug）=====
           # 包位于 package/emortal/cpufreq（ZWRT 自带），不是 luci feed。
@@ -624,8 +618,9 @@ jobs:
           grep -E "PACKAGE_kmod-pcie_mhi=|PACKAGE_qmodem_INCLUDE_ADD_PCI_SUPPORT=" .config && echo "!! 仍被选中" || echo "OK：未选中"
           echo "=== rust 依赖（应全空）==="
           grep -E "(SHADOWSOCKS_RUST|shadowsocks-rust|PACKAGE_rust=|dns2socks-rust)" .config || echo "OK：无 rust 依赖"
-          echo "=== AV5 WiFi 配置（仅 AV5 应有输出）==="
-          grep -E "PACKAGE_(kmod-zte-mt7916-mtwifi|zte-mtwifi-support|luci-app-zte-mtwifi)=" .config || echo "（非 AV5 设备，符合预期）"
+          echo "=== AV5 WiFi 配置（原生 mt76；仅 AV5 应有输出）==="
+          grep -E "PACKAGE_(kmod-mt7915e|kmod-mt7916-firmware|wpad-openssl)=" .config || echo "（非 AV5 设备，符合预期）"
+          grep -E "PACKAGE_(kmod-zte-mt7916-mtwifi|zte-mtwifi-support|luci-app-zte-mtwifi)=" .config && echo "!! 闭源 mtwifi 仍被选中（上游已移除，应排查）" || echo "OK：无已移除的闭源 mtwifi 包"
 
       - name: 注入 CPU 超频失败看门狗（连续重启自动回退默认频率）
         run: |
