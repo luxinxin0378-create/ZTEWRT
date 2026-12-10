@@ -216,6 +216,23 @@ jobs:
           echo "=== qmodem feed 内容检查 ==="
           ls feeds/qmodem/ 2>/dev/null || { echo "!! qmodem feed 未拉取成功"; exit 1; }
 
+          # ddnsto 不在 immortalwrt/packages 与 fxfall/luci 两个 feed 中，
+          # 单独克隆作者源码到 package/，随固件一起编译（刷机自带）。
+          echo "=== 拉取 ddnsto 源码 ==="
+          rm -rf package/ddnsto package/luci-app-ddnsto
+          for i in 1 2 3 4 5; do
+            if git clone --quiet --depth 1 https://github.com/linkease/ddnsto-openwrt-package.git /tmp/ddnsto-src; then
+              echo "ddnsto 源码克隆成功"
+              break
+            fi
+            echo "第 $i 次克隆失败，重试"
+            sleep 4
+          done
+          [ -f /tmp/ddnsto-src/ddnsto/Makefile ] || { echo "!! ddnsto 源码拉取失败，终止"; exit 1; }
+          cp -a /tmp/ddnsto-src/ddnsto package/ddnsto
+          cp -a /tmp/ddnsto-src/luci-app-ddnsto package/luci-app-ddnsto
+          ls -d package/ddnsto package/luci-app-ddnsto
+
       - name: 校正 QModem 依赖与驱动选择
         run: |
           cd openwrt
@@ -436,6 +453,15 @@ jobs:
           CONFIG_PACKAGE_luci-app-flowproxy=y
           # design 主题：源码 DEVICE_PACKAGES 已含，此处显式声明防止上游变动丢失。
           CONFIG_PACKAGE_luci-theme-design=y
+
+          # ===== 用户指定新增插件（ddns-go / ddnsto / adguardhome）=====
+          # ddns-go: 新一代 DDNS 客户端（支持阿里云/腾讯云/Cloudflare 等）
+          CONFIG_PACKAGE_luci-app-ddns-go=y
+          # ddnsto: 内网穿透（源码已从 linkease 克隆到 package/）
+          CONFIG_PACKAGE_ddnsto=y
+          CONFIG_PACKAGE_luci-app-ddnsto=y
+          # adguardhome: 去广告 + DNS 服务器（Go 二进制，体积较大）
+          CONFIG_PACKAGE_luci-app-adguardhome=y
 
           # ===== 磁盘管理（DiskMan）=====
           # LuCI 里给"磁盘管理"菜单：分区表、格式化、挂载点、SMART 信息。
