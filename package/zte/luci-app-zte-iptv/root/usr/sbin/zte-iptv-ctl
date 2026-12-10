@@ -8,7 +8,7 @@
 
 set -eu
 
-LOCK_DIR="/var/lock/zte-iptv.lock"
+LOCK_FILE="/var/lock/zte-iptv.flock"
 STATE_DIR="/var/run/zte-iptv"
 OMC_STATUS_FILE="/var/run/zte-iptv-omcproxy/status.json"
 MSD_STATUS_FILE="/var/run/zte-iptv-msd/status.json"
@@ -39,38 +39,25 @@ fail_json() {
 }
 
 acquire_lock() {
-	local tries=20 old_pid=""
-	mkdir -p "${LOCK_DIR%/*}"
+	local tries=20
+	mkdir -p "${LOCK_FILE%/*}"
+	exec 9>"${LOCK_FILE}"
 	while [ "${tries}" -gt 0 ]; do
-		if mkdir "${LOCK_DIR}" 2>/dev/null; then
-			printf '%s\n' "$$" > "${LOCK_DIR}/pid"
+		if flock -n 9 2>/dev/null; then
 			LOCK_HELD=1
 			return 0
-		fi
-		if [ -r "${LOCK_DIR}/pid" ]; then
-			old_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
-			case "${old_pid}" in
-				''|*[!0-9]*)
-					rm -rf "${LOCK_DIR}" 2>/dev/null || true
-					continue
-					;;
-				*)
-					if ! kill -0 "${old_pid}" 2>/dev/null; then
-						rm -rf "${LOCK_DIR}" 2>/dev/null || true
-						continue
-					fi
-					;;
-			esac
 		fi
 		tries=$((tries - 1))
 		sleep 1
 	done
+	exec 9>&- 2>/dev/null || true
 	fail_json "另一个 zte-iptv-ctl 任务正在执行，请稍后重试"
 }
 
 release_lock() {
 	if [ "${LOCK_HELD}" -eq 1 ]; then
-		rm -rf "${LOCK_DIR}" 2>/dev/null || true
+		flock -u 9 2>/dev/null || true
+		exec 9>&- 2>/dev/null || true
 		LOCK_HELD=0
 	fi
 }
@@ -497,7 +484,7 @@ refresh_dynamic_opt60_if_needed() {
 		done
 	fi
 	uci -q commit network 2>/dev/null || true
-	ubus call network reload >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true
+	ubus call network reload >/dev/null 2>&1 9>&- || /etc/init.d/network reload >/dev/null 2>&1 9>&- || true
 }
 
 delete_prefixed_sections() {
@@ -677,38 +664,41 @@ configure_iptv_wan_firewall() {
 
 reload_companion_daemons() {
 	if [ "$(uci -q get zte_omcproxy.main.enabled 2>/dev/null || echo 0)" = "1" ] && [ -x /etc/init.d/zte-iptv-omcproxy ]; then
-		/etc/init.d/zte-iptv-omcproxy enable >/dev/null 2>&1 || true
-		/etc/init.d/zte-iptv-omcproxy restart >/dev/null 2>&1 || true
+		/etc/init.d/zte-iptv-omcproxy enable >/dev/null 2>&1 9>&- || true
+		/etc/init.d/zte-iptv-omcproxy restart >/dev/null 2>&1 9>&- || true
 	fi
 	if [ "$(uci -q get zte_msd.main.enabled 2>/dev/null || echo 0)" = "1" ] && [ -x /etc/init.d/zte-iptv-msd ]; then
-		/etc/init.d/zte-iptv-msd enable >/dev/null 2>&1 || true
-		/etc/init.d/zte-iptv-msd restart >/dev/null 2>&1 || true
+		/etc/init.d/zte-iptv-msd enable >/dev/null 2>&1 9>&- || true
+		/etc/init.d/zte-iptv-msd restart >/dev/null 2>&1 9>&- || true
 	fi
 }
 
 reload_system_services() {
 	local boot_mode="${1:-0}"
 	if [ "${boot_mode}" = "1" ]; then
-		ubus call network reload >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true
+		ubus call network reload >/dev/null 2>&1 9>&- || /etc/init.d/network reload >/dev/null 2>&1 9>&- || true
 	else
-		/etc/init.d/network reload >/dev/null 2>&1 || ubus call network reload >/dev/null 2>&1 || true
+		/etc/init.d/network reload >/dev/null 2>&1 9>&- || ubus call network reload >/dev/null 2>&1 9>&- || true
 	fi
-	[ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
-	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+	[ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 9>&- || true
+	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1 9>&- || true
 	reload_companion_daemons
 }
 
 teardown_and_restore() {
-	local br_sec full_pool saved_specs old_tbl restored=""
+	local br_sec full_pool saved_specs old_tbl restored="" need_restore=0 ports_restored=0 net_ok=0
 	br_sec="$(find_br_lan_section || true)"
 	restored="$(get_tracked_pulled_ports)"
 	saved_specs="$(uci -q get zte_iptv.main._pulled_port_specs 2>/dev/null || true)"
 	old_tbl="$(uci -q get zte_iptv.main.ip4table 2>/dev/null || echo 108)"
+	[ -n "${restored}" ] && need_restore=1
 
 	if [ -n "${br_sec}" ]; then
 		full_pool="$(get_full_lan_pool "${br_sec}")"
 		if [ -n "${full_pool}" ]; then
-			set_bridge_ports "${br_sec}" "${full_pool}" "${saved_specs}"
+			if set_bridge_ports "${br_sec}" "${full_pool}" "${saved_specs}"; then
+				ports_restored=1
+			fi
 		fi
 	fi
 
@@ -716,12 +706,20 @@ teardown_and_restore() {
 	delete_prefixed_sections dhcp
 	delete_prefixed_sections firewall
 
-	uci -q delete zte_iptv.main._pulled_ports 2>/dev/null || true
-	uci -q delete zte_iptv.main._pulled_port_specs 2>/dev/null || true
-	uci -q commit zte_iptv 2>/dev/null || true
-	uci -q commit network 2>/dev/null || true
+	if uci -q commit network 2>/dev/null; then
+		net_ok=1
+	fi
 	uci -q commit dhcp 2>/dev/null || true
 	uci -q commit firewall 2>/dev/null || true
+
+	if [ "${need_restore}" -eq 0 ] || { [ "${ports_restored}" -eq 1 ] && [ "${net_ok}" -eq 1 ]; }; then
+		uci -q delete zte_iptv.main._pulled_ports 2>/dev/null || true
+		uci -q delete zte_iptv.main._pulled_port_specs 2>/dev/null || true
+	else
+		logger -t zte-iptv -p daemon.err "Failed to restore pulled ports (${restored}) to br-lan (br_sec=${br_sec:-missing}, net_ok=${net_ok}); preserving tracking state"
+		restored=""
+	fi
+	uci -q commit zte_iptv 2>/dev/null || true
 
 	cleanup_runtime_routes "${old_tbl}"
 	ip link del br-iptv 2>/dev/null || true
@@ -1204,12 +1202,12 @@ apply_omc_service() {
 	en="$(uci -q get zte_omcproxy.main.enabled 2>/dev/null || echo 0)"
 	if [ "${en}" = "1" ]; then
 		[ -x /etc/init.d/zte-iptv-omcproxy ] || fail_json "未找到 /etc/init.d/zte-iptv-omcproxy 服务脚本"
-		/etc/init.d/zte-iptv-omcproxy enable >/dev/null 2>&1 || true
-		/etc/init.d/zte-iptv-omcproxy restart >/dev/null 2>&1 || true
+		/etc/init.d/zte-iptv-omcproxy enable >/dev/null 2>&1 9>&- || true
+		/etc/init.d/zte-iptv-omcproxy restart >/dev/null 2>&1 9>&- || true
 	else
 		if [ -x /etc/init.d/zte-iptv-omcproxy ]; then
-			/etc/init.d/zte-iptv-omcproxy stop >/dev/null 2>&1 || true
-			/etc/init.d/zte-iptv-omcproxy disable >/dev/null 2>&1 || true
+			/etc/init.d/zte-iptv-omcproxy stop >/dev/null 2>&1 9>&- || true
+			/etc/init.d/zte-iptv-omcproxy disable >/dev/null 2>&1 9>&- || true
 		fi
 	fi
 }
@@ -1220,8 +1218,8 @@ stop_omc_service() {
 	uci set zte_omcproxy.main.enabled='0'
 	uci commit zte_omcproxy
 	if [ -x /etc/init.d/zte-iptv-omcproxy ]; then
-		/etc/init.d/zte-iptv-omcproxy stop >/dev/null 2>&1 || true
-		/etc/init.d/zte-iptv-omcproxy disable >/dev/null 2>&1 || true
+		/etc/init.d/zte-iptv-omcproxy stop >/dev/null 2>&1 9>&- || true
+		/etc/init.d/zte-iptv-omcproxy disable >/dev/null 2>&1 9>&- || true
 	fi
 }
 
@@ -1238,19 +1236,19 @@ apply_msd_service() {
 		if [ "${cur_fw_port}" != "${msd_port}" ]; then
 			uci set "firewall.zte_iptv_lan_msd.dest_port=${msd_port}"
 			uci -q commit firewall 2>/dev/null || true
-			[ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
+			[ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 9>&- || true
 		fi
 	fi
 
 	en="$(uci -q get zte_msd.main.enabled 2>/dev/null || echo 0)"
 	if [ "${en}" = "1" ]; then
 		[ -x /etc/init.d/zte-iptv-msd ] || fail_json "未找到 /etc/init.d/zte-iptv-msd 服务脚本"
-		/etc/init.d/zte-iptv-msd enable >/dev/null 2>&1 || true
-		/etc/init.d/zte-iptv-msd restart >/dev/null 2>&1 || true
+		/etc/init.d/zte-iptv-msd enable >/dev/null 2>&1 9>&- || true
+		/etc/init.d/zte-iptv-msd restart >/dev/null 2>&1 9>&- || true
 	else
 		if [ -x /etc/init.d/zte-iptv-msd ]; then
-			/etc/init.d/zte-iptv-msd stop >/dev/null 2>&1 || true
-			/etc/init.d/zte-iptv-msd disable >/dev/null 2>&1 || true
+			/etc/init.d/zte-iptv-msd stop >/dev/null 2>&1 9>&- || true
+			/etc/init.d/zte-iptv-msd disable >/dev/null 2>&1 9>&- || true
 		fi
 	fi
 }
@@ -1261,8 +1259,8 @@ stop_msd_service() {
 	uci set zte_msd.main.enabled='0'
 	uci commit zte_msd
 	if [ -x /etc/init.d/zte-iptv-msd ]; then
-		/etc/init.d/zte-iptv-msd stop >/dev/null 2>&1 || true
-		/etc/init.d/zte-iptv-msd disable >/dev/null 2>&1 || true
+		/etc/init.d/zte-iptv-msd stop >/dev/null 2>&1 9>&- || true
+		/etc/init.d/zte-iptv-msd disable >/dev/null 2>&1 9>&- || true
 	fi
 }
 
@@ -1599,8 +1597,8 @@ case "${cmd}" in
 		if [ "$(uci -q get zte_iptv.main.enabled 2>/dev/null || echo 0)" = "1" ] && \
 		   uci -q get network.zte_iptv_wan >/dev/null 2>&1; then
 			refresh_dynamic_opt60_if_needed
-			ubus call network.interface.zte_iptv_wan renew >/dev/null 2>&1 || \
-				ifup zte_iptv_wan >/dev/null 2>&1 || true
+			ubus call network.interface.zte_iptv_wan renew >/dev/null 2>&1 9>&- || \
+				ifup zte_iptv_wan >/dev/null 2>&1 9>&- || true
 		fi
 		printf '{"ok":true}\n'
 		;;

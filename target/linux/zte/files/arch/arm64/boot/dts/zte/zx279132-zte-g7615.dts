@@ -133,6 +133,7 @@
 			gpios = <&gpio2 15 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN;
+			linux,default-trigger = "phy0tpt";
 		};
 
 		led-wps {

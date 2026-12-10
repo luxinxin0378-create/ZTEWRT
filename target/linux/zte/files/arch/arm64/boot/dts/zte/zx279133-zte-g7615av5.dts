@@ -237,18 +237,13 @@
 				};
 			};
 
-			/* XMAC2: FTTR mini-OLT downstream, vendor logical UNI 4.
-			 * Kept as a separate user port (lan5) so it never collides
-			 * with the panel LAN4 (1G direct GE).
+			/* XMAC2: downstream FTTR mini-OLT (not a user Ethernet LAN
+			 * port); keep disabled until FTTR OLT support is implemented.
 			 */
 			port@2 {
 				reg = <2>;
-				label = "lan5";
 				phy-mode = "10gbase-r";
-				fixed-link {
-					speed = <10000>;
-					full-duplex;
-				};
+				status = "disabled";
 			};
 
 			/* XMAC3: 2.5G RTL8226B user port.  The SoC side is the
@@ -299,7 +294,6 @@
 &nppt {
 	label = "eth0";
 	zte,companion-port;
-	zte,companion-miniolt;
 	zte,companion-lan = <&zx201_lan>;
 	phy-mode = "10gbase-r";
 

@@ -76,7 +76,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +obj-$(CONFIG_MFD_ZX279201)		+= zx279201.o
 --- /dev/null
 +++ b/drivers/mfd/zx279201.c
-@@ -0,0 +1,921 @@
+@@ -0,0 +1,929 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright (C) 2026 Enceka <enceka@yeah.net> */
 +#include <linux/bitfield.h>
@@ -114,10 +114,12 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +#define ZX201_MAC_TX_CTRL	0x000
 +#define ZX201_MAC_RX_CTRL	0x004
 +#define ZX201_MAC_FRAME_CFG	0x008
++#define ZX201_MAC_FLOW_CTRL	0x070
 +#define ZX201_MAC_MODE_CFG	0x0a0
 +#define ZX201_MAC_DUPLEX	0x140
 +#define ZX201_MAC_MISC_CFG	0xd00
 +#define ZX201_MAC_ENABLE	BIT(0)
++#define ZX201_MAC_TFE		BIT(1)
 +#define ZX201_MAC_TX_JABBER	BIT(16)
 +#define ZX201_MAC_SPEED_MASK	GENMASK(31, 29)
 +#define ZX201_MAC_HALF_DUPLEX	BIT(24)
@@ -441,6 +443,12 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +	ret = regmap_set_bits(map, base + ZX201_MAC_MISC_CFG, BIT(9));
 +	if (ret)
 +		return ret;
++	if (base == ZX201_RJ45_MAC) {
++		ret = regmap_set_bits(map, base + ZX201_MAC_FLOW_CTRL,
++				      ZX201_MAC_TFE);
++		if (ret)
++			return ret;
++	}
 +	ret = regmap_set_bits(map, base + ZX201_MAC_RX_CTRL, ZX201_MAC_ENABLE);
 +	if (ret)
 +		return ret;

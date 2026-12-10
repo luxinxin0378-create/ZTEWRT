@@ -24,7 +24,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
 ---
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1226,6 +1226,7 @@
+@@ -1237,6 +1237,7 @@
  	bool se_hash_prepared;
  	bool se_age_done;
  	bool ppu_mcode_prepared;
@@ -34,7 +34,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	bool vid_key_active;
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1884,9 +1884,12 @@
+@@ -1887,9 +1887,12 @@
  		set_bit(zx279133_pon_hw_port(eth), &eth->multi_wan_ports);
  	ndev->hw_features |= NETIF_F_HW_VLAN_CTAG_FILTER;
  	ndev->features |= NETIF_F_HW_VLAN_CTAG_FILTER;
@@ -77,9 +77,9 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	if (!ndev->tstats) {
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -365,11 +365,49 @@
- 	eth->ppu_cluster_runtime_prepared = false;
+@@ -481,11 +481,49 @@
  }
+ EXPORT_SYMBOL_GPL(zx279133_pps_agclk_put);
  
 +#define ZX279132_PPU_PROLOG_SUB_PC	7936U
 +#define ZX279132_PPU_PROLOG_STUB_PC	7952U
@@ -125,10 +125,14 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
 +		}
 +	}
  
- 	gate = readl(eth->base + ZX279133_SPA_AUTO_GATE);
- 	if (gate & ZX279133_SPA_AUTO_GATE_BIT)
-@@ -3959,6 +3997,14 @@
- 	u32 agclk;
+ 	gate = zx279133_nppt_gate_get(eth, ZX279133_SPA_AUTO_GATE_BIT);
+ 
+@@ -4021,9 +4059,19 @@
+ static int zx279133_ppu_dup_entry(struct zx279133_eth *eth, u32 index,
+ 				  u32 value)
+ {
+-	u32 agclk = zx279133_pps_agclk_get(eth, ZX279133_PPU_REORDER_AGCLK);
++	u32 agclk;
  	u32 status;
  	int ret;
 +
@@ -139,10 +143,12 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
 +		if (tpc != pc)
 +			value = (value & ~GENMASK(21, 6)) | ((u32)tpc << 6);
 +	}
++
++	agclk = zx279133_pps_agclk_get(eth, ZX279133_PPU_REORDER_AGCLK);
  
- 	agclk = readl(eth->pps_base + ZX279133_PPU_AGCLK_CFG);
- 	if (agclk & ZX279133_PPU_REORDER_AGCLK)
-@@ -8005,6 +8051,80 @@
+ 	ret = readl_poll_timeout_atomic(eth->pps_base +
+ 					ZX279133_PPU_BLOCK_RDY,
+@@ -8125,6 +8173,80 @@
  	return 0;
  }
  
@@ -223,7 +229,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
  					const struct firmware *fw)
  {
-@@ -8080,6 +8200,7 @@
+@@ -8200,6 +8322,7 @@
  	int ret;
  
  	WRITE_ONCE(eth->ppu_firmware_crc32, 0);
@@ -231,7 +237,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	eth->ppu_usb_d22_loaded = false;
  	WRITE_ONCE(eth->vid_key_active, false);
  	WRITE_ONCE(eth->ipv6_vid_key_active, false);
-@@ -8239,6 +8360,11 @@
+@@ -8356,6 +8479,11 @@
  			goto out_gate;
  		if (eth->zx201_tagging) {
  			ret = zx279133_ppu_companion_prepare(eth, fw);
@@ -243,16 +249,16 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  			if (ret)
  				goto out_gate;
  		}
-@@ -8342,6 +8468,8 @@
+@@ -8459,6 +8587,8 @@
  	}
  
  out_gate:
 +	if (ret)
 +		eth->ppu_prolog_active = false;
- 	writel(agclk, eth->pps_base + ZX279133_PPU_AGCLK_CFG);
+ 	zx279133_pps_agclk_put(eth, agclk);
  	release_firmware(fw);
  	return ret;
-@@ -8358,6 +8486,7 @@
+@@ -8475,6 +8605,7 @@
  
  static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  {
@@ -262,7 +268,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	eth->ppu_sqm_ext_loaded = false;
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -2379,6 +2379,13 @@
+@@ -2619,6 +2619,13 @@
  	 * unlatched and causes IDM to fetch garbage DMA addresses on RX.
  	 */
  	value = eth->idm_cfg_saved[0];
