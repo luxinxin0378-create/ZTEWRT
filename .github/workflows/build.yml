@@ -454,14 +454,14 @@ jobs:
           # design 主题：源码 DEVICE_PACKAGES 已含，此处显式声明防止上游变动丢失。
           CONFIG_PACKAGE_luci-theme-design=y
 
-          # ===== 用户指定新增插件（ddns-go / ddnsto / adguardhome）=====
+          # ===== 用户指定新增插件（ddns-go / ddnsto / adblock-fast）=====
           # ddns-go: 新一代 DDNS 客户端（支持阿里云/腾讯云/Cloudflare 等）
           CONFIG_PACKAGE_luci-app-ddns-go=y
           # ddnsto: 内网穿透（源码已从 linkease 克隆到 package/）
           CONFIG_PACKAGE_ddnsto=y
           CONFIG_PACKAGE_luci-app-ddnsto=y
-          # adguardhome: 去广告 + DNS 服务器（Go 二进制，体积较大）
-          CONFIG_PACKAGE_luci-app-adguardhome=y
+          # adblock-fast: 轻量去广告（替代 adguardhome，体积更小，依赖 adblock-fast + rpcd-mod-ucode）
+          CONFIG_PACKAGE_luci-app-adblock-fast=y
 
           # ===== 磁盘管理（DiskMan）=====
           # LuCI 里给"磁盘管理"菜单：分区表、格式化、挂载点、SMART 信息。
