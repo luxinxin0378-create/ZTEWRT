@@ -3,6 +3,12 @@ name: Build ZTEWRT
 on:
   workflow_dispatch:
     inputs:
+      repo_branch:
+        description: '上游源码分支（master=稳定版 / next=ZWRT Next v3.0 测试版）'
+        required: false
+        default: 'master'
+        type: choice
+        options: ['master', 'next']
       use_initramfs:
         description: '生成 initramfs 急救镜像（救砖用，体积大）'
         required: false
@@ -24,7 +30,7 @@ concurrency:
 
 env:
   REPO_URL: https://github.com/fxfall/ZWRT.git
-  REPO_BRANCH: master
+  REPO_BRANCH: ${{ inputs.repo_branch || 'master' }}
   TZ: Asia/Shanghai
 
 jobs:
@@ -118,7 +124,7 @@ jobs:
 
       - name: 追加上游最新补丁
         run: |
-          # 用 shallow 全量拉取后重新 checkout，确保拿到 master 最新提交
+          # 用 shallow 全量拉取后重新 checkout，确保拿到 $REPO_BRANCH 最新提交
           # 2026-12-03 同步：上游已到 5ae2c4cfdc；F7005MV3 的 LED 插入点与
           # SG350H 的构建目标均已在新源码上核验仍适用。
           cd openwrt
@@ -724,12 +730,13 @@ jobs:
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}-${{ matrix.device }}
-          name: ZTEWRT Build ${{ github.run_number }} - ${{ matrix.device_name }}
+          tag_name: build-${{ github.run_number }}-${{ env.REPO_BRANCH }}-${{ matrix.device }}
+          name: ZTEWRT Build ${{ github.run_number }} [${{ env.REPO_BRANCH }}] - ${{ matrix.device_name }}
           body: |
             源码提交：`${{ env.SOURCECOMMIT }}`
             设备：${{ matrix.device_name }}
             构建号：${{ github.run_number }}
+            源码分支：${{ env.REPO_BRANCH }}${{ env.REPO_BRANCH == 'next' && '（测试分支，未实机充分验证）' || '' }}
 
             **产物**
             - `*-squashfs-sysupgrade.bin`：常规升级固件
