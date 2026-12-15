@@ -1,4 +1,4 @@
-name: Build ZTEWRT - Extra 4 Models
+name: Build ZTEWRT - Extra 6 Models
 
 on:
   workflow_dispatch:
@@ -41,7 +41,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 独立机型组：上游 README 标注为「正式」的另外五款
+          # 独立机型组：正式机型 + next 新增机型
           # 编译配置（插件/补丁/内核开关）与 build.yml 完全一致，
           # 仅设备矩阵与 Release 标签独立，不与原三款混跑。
           # SR1010 原版（双槽 41MiB）已移除：该机型用原厂双槽包格式，
@@ -62,6 +62,15 @@ jobs:
           - device: skyworth_sk-d840n
             device_name: Skyworth SK-D840N
             # 移动无 WiFi；32MiB zxboot kernel1 + 196MiB UBI
+            initramfs: "true"
+          # ===== next 分支新增机型（master 无 profile，仅 next 可编）=====
+          - device: zte_f7615mv3
+            device_name: ZTE ZXHN F7615MV3
+            # 移动 Wi-Fi6 光猫；Stage-1 阶段仅出内存镜像 initramfs.itb（不产 sysupgrade）
+            initramfs: "true"
+          - device: zte_f7615mv30
+            device_name: ZTE ZXHN F7615MV30
+            # 移动 FTTH Wi-Fi6 网关；16MiB kernel(@0x1700000) + 217MiB UBI，出 sysupgrade + initramfs
             initramfs: "true"
 
     steps:
