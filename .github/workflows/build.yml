@@ -1,4 +1,4 @@
-name: Build ZTEWRT
+name: Build ZTEWRT (9 Models)
 
 on:
   workflow_dispatch:
@@ -45,6 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # ===== 原三款 =====
           - device: zte_f7005mv3
             device_name: ZTE ZXHN F7005MV3
             # F7005MV3 的 ubi 分区 233MiB，放得下 initramfs，救砖必需
@@ -62,6 +63,35 @@ jobs:
             # （kmod-mt7915e + mt7916 固件 + wpad-openssl），闭源 mtwifi 已移除。
             # 与 F7005MV3 同用 zte-xgpon-onu-nand-ubi 模板、KERNEL_SIZE 16MiB，
             # initramfs.itb 是 TTL 内存引导救砖必需，保持开启。
+            initramfs: "true"
+          # ===== 正式机型 =====
+          # SR1010 原版（双槽 41MiB）已移除：该机型用原厂双槽包格式，
+          # 槽位硬限 41MiB，全套插件放不下（sr1010-mkfw.py 溢出退出）。
+          # 仅保留同为 SR1010 平台的 Max 版（合并单槽，无槽位限制）。
+          - device: zte_zxslc-sr1010-max
+            device_name: ZTE ZXSLC SR1010 Max
+            # 合并大空间单槽：16MiB FIT kernel + 106MiB 动态 UBI
+            initramfs: "true"
+          - device: cmdc_hx5-9salite
+            device_name: CMDC HX5-9saLite
+            # OEM F627 V6.0；32MiB zxboot kernel1 + 211MiB UBI
+            initramfs: "true"
+          - device: zte_f7005tv3
+            device_name: ZTE ZXHN F7005TV3
+            # 电信无 WiFi；16MiB kernel(@0x1700000) + 216MiB UBI
+            initramfs: "true"
+          - device: skyworth_sk-d840n
+            device_name: Skyworth SK-D840N
+            # 移动无 WiFi；32MiB zxboot kernel1 + 196MiB UBI
+            initramfs: "true"
+          # ===== next 分支新增机型（master 无 profile，仅 next 可编）=====
+          - device: zte_f7615mv3
+            device_name: ZTE ZXHN F7615MV3
+            # 移动 Wi-Fi6 光猫；Stage-1 阶段仅出内存镜像 initramfs.itb（不产 sysupgrade）
+            initramfs: "true"
+          - device: zte_f7615mv30
+            device_name: ZTE ZXHN F7615MV30
+            # 移动 FTTH Wi-Fi6 网关；16MiB kernel(@0x1700000) + 217MiB UBI，出 sysupgrade + initramfs
             initramfs: "true"
 
     steps:
