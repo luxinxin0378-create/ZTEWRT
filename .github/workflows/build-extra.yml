@@ -1,4 +1,4 @@
-name: Build ZTEWRT - Extra 5 Models
+name: Build ZTEWRT - Extra 4 Models
 
 on:
   workflow_dispatch:
@@ -44,10 +44,9 @@ jobs:
           # 独立机型组：上游 README 标注为「正式」的另外五款
           # 编译配置（插件/补丁/内核开关）与 build.yml 完全一致，
           # 仅设备矩阵与 Release 标签独立，不与原三款混跑。
-          - device: zte_zxslc-sr1010
-            device_name: ZTE ZXSLC SR1010
-            # 128MiB SPI-NAND，原厂双槽各 41MiB + Plugin/.owrt 叠加层，可与原厂互切
-            initramfs: "true"
+          # SR1010 原版（双槽 41MiB）已移除：该机型用原厂双槽包格式，
+          # 槽位硬限 41MiB，全套插件放不下（sr1010-mkfw.py 溢出退出）。
+          # 仅保留同为 SR1010 平台的 Max 版（合并单槽，无槽位限制）。
           - device: zte_zxslc-sr1010-max
             device_name: ZTE ZXSLC SR1010 Max
             # 合并大空间单槽：16MiB FIT kernel + 106MiB 动态 UBI
@@ -533,21 +532,9 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-opkg-zh-cn=y
           EOF
 
-          # ===== SR1010 双槽切换插件（仅这两款有第二槽位）=====
-          # 上游 SR1010 profile 默认带 zte-fwslot，可与原厂系统互切。
-          # 原 build.yml 为了无槽机型显式关闭了它；这里对 SR1010 两款开回来，
-          # 否则固件会失去双槽互切能力。其余三款保持与原配置一致（不装）。
-          case "${{ matrix.device }}" in
-            zte_zxslc-sr1010|zte_zxslc-sr1010-max)
-              echo "CONFIG_PACKAGE_zte-fwslot=y" >> .config
-              echo "CONFIG_PACKAGE_luci-app-zte-fwslot=y" >> .config
-              echo "CONFIG_PACKAGE_luci-i18n-zte-fwslot-zh-cn=y" >> .config
-              echo "=== SR1010: 已开启原厂双槽互切插件 ==="
-              ;;
-            *)
-              echo "=== 非 SR1010：保持关闭双槽插件（与原三款配置一致）==="
-              ;;
-          esac
+          # SR1010 原版（双槽）已移除编译矩阵，剩下的 SR1010 Max 是合并单槽架构，
+          # 上游 profile 注释明确 "Dual-slot switching ... intentionally excluded"，
+          # 不带 zte-fwslot；这里保持与原三款配置一致（关闭双槽插件）。
 
           # v3-mesh 分支：三款都装 Mesh 插件（profile 无默认包，显式声明）
           if [ "$REPO_BRANCH" = "v3-mesh" ]; then
