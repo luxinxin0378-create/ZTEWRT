@@ -31,6 +31,9 @@ concurrency:
 env:
   REPO_URL: ${{ inputs.repo_branch == 'v3-mesh' && 'https://github.com/luxinxin0378-create/ZTEWRT.git' || 'https://github.com/fxfall/ZWRT.git' }}
   REPO_BRANCH: ${{ inputs.repo_branch || 'master' }}
+  # 版本标识：用于 Release 标签 / 产物名，避免 3.0 与 4.0 混淆
+  SOURCE_TAG: ${{ inputs.repo_branch == 'next' && 'v4.0' || (inputs.repo_branch == 'v3-mesh' && 'v3.0-mesh' || 'stable') }}
+  VERSION_NAME: ${{ inputs.repo_branch == 'next' && 'v4.0 测试版' || (inputs.repo_branch == 'v3-mesh' && 'v3.0 + Mesh 插件' || '稳定版 master') }}
   TZ: Asia/Shanghai
 
 jobs:
@@ -734,7 +737,7 @@ jobs:
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: ZTEWRT-${{ matrix.device }}
+          name: ZTEWRT-${{ env.SOURCE_TAG }}-${{ matrix.device }}
           path: firmware/*
           retention-days: 15
 
@@ -742,12 +745,13 @@ jobs:
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}-${{ env.REPO_BRANCH }}-${{ matrix.device }}
-          name: ZTEWRT Build ${{ github.run_number }} [${{ env.REPO_BRANCH }}] - ${{ matrix.device_name }}
+          tag_name: ${{ env.SOURCE_TAG }}-build-${{ github.run_number }}-${{ matrix.device }}
+          name: ZTEWRT ${{ env.SOURCE_TAG }} Build ${{ github.run_number }} - ${{ matrix.device_name }}
           body: |
             源码提交：`${{ env.SOURCECOMMIT }}`
             设备：${{ matrix.device_name }}
             构建号：${{ github.run_number }}
+            版本：${{ env.VERSION_NAME }}
             源码分支：${{ env.REPO_BRANCH }}${{ env.REPO_BRANCH == 'next' && '（测试分支，未实机充分验证）' || '' }}
 
             **产物**
