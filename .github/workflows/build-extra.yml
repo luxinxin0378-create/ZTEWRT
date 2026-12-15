@@ -1,0 +1,782 @@
+name: Build ZTEWRT - Extra 5 Models
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_branch:
+        description: '源码分支（master=稳定 / next=测试v4.0 / v3-mesh=v3.0+Mesh插件）'
+        required: false
+        default: 'master'
+        type: choice
+        options: ['master', 'next', 'v3-mesh']
+      use_initramfs:
+        description: '生成 initramfs 急救镜像（救砖用，体积大）'
+        required: false
+        default: 'true'
+        type: choice
+        options: ['true', 'false']
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-extra.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-extra-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REPO_URL: ${{ inputs.repo_branch == 'v3-mesh' && 'https://github.com/luxinxin0378-create/ZTEWRT.git' || 'https://github.com/fxfall/ZWRT.git' }}
+  REPO_BRANCH: ${{ inputs.repo_branch || 'master' }}
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    name: Build ${{ matrix.device_name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 独立机型组：上游 README 标注为「正式」的另外五款
+          # 编译配置（插件/补丁/内核开关）与 build.yml 完全一致，
+          # 仅设备矩阵与 Release 标签独立，不与原三款混跑。
+          - device: zte_zxslc-sr1010
+            device_name: ZTE ZXSLC SR1010
+            # 128MiB SPI-NAND，原厂双槽各 41MiB + Plugin/.owrt 叠加层，可与原厂互切
+            initramfs: "true"
+          - device: zte_zxslc-sr1010-max
+            device_name: ZTE ZXSLC SR1010 Max
+            # 合并大空间单槽：16MiB FIT kernel + 106MiB 动态 UBI
+            initramfs: "true"
+          - device: cmdc_hx5-9salite
+            device_name: CMDC HX5-9saLite
+            # OEM F627 V6.0；32MiB zxboot kernel1 + 211MiB UBI
+            initramfs: "true"
+          - device: zte_f7005tv3
+            device_name: ZTE ZXHN F7005TV3
+            # 电信无 WiFi；16MiB kernel(@0x1700000) + 216MiB UBI
+            initramfs: "true"
+          - device: skyworth_sk-d840n
+            device_name: Skyworth SK-D840N
+            # 移动无 WiFi；32MiB zxboot kernel1 + 196MiB UBI
+            initramfs: "true"
+
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler \
+            ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev \
+            gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libncursesw5-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool lld mkisofs msmtp nano ninja-build p7zip p7zip-full \
+            patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools \
+            subversion swig texinfo vim wget xmlto xxd zlib1g-dev zstd
+          sudo pip3 install --quiet pyelftools || true
+
+      - name: 获取上游源码提交号（用于缓存 key）
+        id: srcver
+        run: |
+          SHA=$(git ls-remote "$REPO_URL" "refs/heads/$REPO_BRANCH" | awk '{print $1}')
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "上游 $REPO_BRANCH 提交: ${SHA:0:12}"
+
+      - name: 恢复编译缓存（ccache + 源码包）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.ccache
+            openwrt-dl
+          key: zwrt-cache-${{ matrix.device }}-${{ steps.srcver.outputs.sha }}
+          restore-keys: |
+            zwrt-cache-${{ matrix.device }}-
+
+      - name: 配置 ccache
+        run: |
+          mkdir -p ~/.ccache openwrt-dl
+          ccache -M 3G
+          ccache -z
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+
+      - name: 克隆 ZWRT 源码
+        run: |
+          git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
+          cd openwrt
+          echo "SOURCECOMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
+          echo "源码提交: $(git rev-parse --short HEAD)"
+          git log -1 --format='%h %ad %s' --date=format:'%Y-%m-%d %H:%M'
+          echo "=== feeds pin ==="
+          cat feeds.conf.default
+
+      - name: 追加上游最新补丁
+        run: |
+          # 用 shallow 全量拉取后重新 checkout，确保拿到 $REPO_BRANCH 最新提交
+          # 2026-12-03 同步：上游已到 5ae2c4cfdc；F7005MV3 的 LED 插入点与
+          # SG350H 的构建目标均已在新源码上核验仍适用。
+          cd openwrt
+          git fetch --unshallow --quiet 2>/dev/null || true
+          # 拉取失败必须终止，否则会拿旧源码编译出"假同步"的固件。
+          if ! git pull --ff-only --quiet origin "$REPO_BRANCH"; then
+            echo "!! 拉取上游 $REPO_BRANCH 失败，终止构建（拒绝使用旧源码）"
+            exit 1
+          fi
+          echo "SOURCECOMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
+          echo "更新后提交: $(git rev-parse --short HEAD)"
+
+      - name: 校验上游 LED 设备树节点
+        # 2026-12-03 上游 #48 已把 F7005MV3 的 8 个面板灯合并进 DTS
+        # （led-power / led-pon / led-usb1 / led-usb2 / led-lan1..4），
+        # 2026-12-04 #55 又补齐了 SG350H 的 PON / LOS / INTERNET 灯。
+        # 本仓不再自行插入节点，只做只读校验：缺灯时告警，但不中断构建。
+        run: |
+          cd openwrt
+          for D in \
+            target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7005mv3.dts \
+            target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-star-sg350h.dts; do
+            if [ ! -f "$D" ]; then
+              echo "[leds] 跳过（文件不存在）: $D"
+              continue
+            fi
+            if grep -q 'compatible = "gpio-leds"' "$D"; then
+              echo "[leds] $(basename "$D"): $(grep -oE 'led[-_][a-z0-9]+' "$D" | sort -u | tr '\n' ' ')"
+            else
+              echo "::warning::$(basename "$D") 不含 gpio-leds，面板灯可能全灭"
+            fi
+          done
+
+      - name: 启用全部 CPU 调频策略
+        run: |
+          cd openwrt
+          F=target/linux/zte/zx279133/config-7.3
+          [ -f "$F" ] || { echo "!! 找不到内核配置 $F"; exit 1; }
+          echo "=== 修改前 ==="
+          grep -E "CONFIG_CPU_FREQ_(DEFAULT_)?GOV" "$F"
+          # 上游只开了 performance / userspace / schedutil，LuCI 下拉框因此只有三项。
+          # 补开 powersave / ondemand / conservative，让动态调频策略可选。
+          # 默认 governor 保持 upstream 的 userspace，不改变开机行为。
+          for g in POWERSAVE ONDEMAND CONSERVATIVE; do
+            sed -i "s|^# CONFIG_CPU_FREQ_GOV_${g} is not set$|CONFIG_CPU_FREQ_GOV_${g}=y|" "$F"
+            grep -q "CONFIG_CPU_FREQ_GOV_${g}=y" "$F" || echo "CONFIG_CPU_FREQ_GOV_${g}=y" >> "$F"
+          done
+          echo "=== 修改后 ==="
+          grep -E "CONFIG_CPU_FREQ_(DEFAULT_)?GOV" "$F"
+          # 自检：六个 governor 必须全部为 y
+          for g in PERFORMANCE POWERSAVE USERSPACE ONDEMAND CONSERVATIVE SCHEDUTIL; do
+            grep -q "CONFIG_CPU_FREQ_GOV_${g}=y" "$F" || { echo "!! 策略 $g 未启用"; exit 1; }
+          done
+          echo "OK: 6 种调频策略全部启用"
+
+      - name: 开启 USB 网络驱动与蜂窝拨号工具
+        run: |
+          cd openwrt
+          F=target/linux/zte/zx279133/config-7.3
+          # 上游 usb.mk 里这几个驱动包受内核符号控制，符号未开时包不会出现在
+          # menuconfig 里（CONFIG_PACKAGE_xxx=y 写了也无效）。先打开底层符号。
+          #
+          # 关键一项：USB_NET_CDCETHER 在新内核里是 CDC_ETHER 的选名，
+          # 若未开，cdc_ether 只能回退到 RNDIS 通路，部分随身WiFi 的 ECM
+          # 模式会退化到接近 USB 1.1 的吞吐。这里显式打开 ECM 与 NCM。
+          for sym in USB_NET_CDCETHER USB_NET_CDC_NCM USB_NET_RNDIS_HOST \
+                     USB_NET_IPHETH USB_NET_SR9700 USB_ACM USB_SERIAL_OPTION \
+                     USB_NET_QMI_WWAN USB_NET_CDC_MBIM USB_NET_HUAWEI_CDC_NCM; do
+            if grep -q "^CONFIG_${sym} is not set$" "$F"; then
+              sed -i "s|^# CONFIG_${sym} is not set$|CONFIG_${sym}=y|" "$F"
+            elif ! grep -q "^CONFIG_${sym}=" "$F"; then
+              echo "CONFIG_${sym}=y" >> "$F"
+            fi
+          done
+          echo "=== USB 网络协议开关 ==="
+          grep -E "^CONFIG_USB_NET_(CDCETHER|CDC_NCM|RNDIS_HOST|IPHETH|SR9700|QMI_WWAN|CDC_MBIM|HUAWEI)|^CONFIG_USB_(ACM|SERIAL_OPTION)" "$F"
+
+      - name: 追加 QModem feed 并安装
+        run: |
+          cd openwrt
+          # ZWRT 自带的 feeds.conf.default 只有 packages/luci/routing/telephony，
+          # 不含 QModem。这里追加官方源（FUjr/QModem，与 QWRT 固件里的
+          # qmodem 3.4.0_rc3 同源），用最新源码编译而非移植二进制。
+          grep -q "qmodem" feeds.conf.default || \
+            echo "src-git qmodem https://github.com/FUjr/QModem.git;main" >> feeds.conf.default
+          echo "=== feeds 配置 ==="
+          cat feeds.conf.default
+
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          echo "=== 已安装 feeds ==="
+          ls -d feeds/*/
+          echo "=== qmodem feed 内容检查 ==="
+          ls feeds/qmodem/ 2>/dev/null || { echo "!! qmodem feed 未拉取成功"; exit 1; }
+
+          # ddnsto 不在 immortalwrt/packages 与 fxfall/luci 两个 feed 中，
+          # 单独克隆作者源码到 package/，随固件一起编译（刷机自带）。
+          echo "=== 拉取 ddnsto 源码 ==="
+          rm -rf package/ddnsto package/luci-app-ddnsto
+          for i in 1 2 3 4 5; do
+            if git clone --quiet --depth 1 https://github.com/linkease/ddnsto-openwrt-package.git /tmp/ddnsto-src; then
+              echo "ddnsto 源码克隆成功"
+              break
+            fi
+            echo "第 $i 次克隆失败，重试"
+            sleep 4
+          done
+          [ -f /tmp/ddnsto-src/ddnsto/Makefile ] || { echo "!! ddnsto 源码拉取失败，终止"; exit 1; }
+          cp -a /tmp/ddnsto-src/ddnsto package/ddnsto
+          cp -a /tmp/ddnsto-src/luci-app-ddnsto package/luci-app-ddnsto
+          ls -d package/ddnsto package/luci-app-ddnsto
+
+      - name: 校正 QModem 依赖与驱动选择
+        run: |
+          cd openwrt
+          # QModem 默认选中 vendor-qmi-wwan，会拉它自带 driver/ 下的
+          # kmod-qmi_wwan_q / qmi_wwan_f / qmi_wwan_s。但 feeds 里 immortalwrt
+          # 已经有维护良好的同名驱动（含 kcompat 适配），这里重定向过去，
+          # 并删掉 simcom 那个（ZX279133 用不上且无对应 feeds 包）。
+          QMF=feeds/qmodem/application/qmodem/Makefile
+          if [ -f "$QMF" ]; then
+            sed -i 's|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-qmi_wwan_q|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-usb-net-qmi-wwan-quectel|' "$QMF"
+            sed -i 's|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-qmi_wwan_f|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-usb-net-qmi-wwan-fibocom|' "$QMF"
+            sed -i '\|+PACKAGE_qmodem_INCLUDE_vendor-qmi-wwan:kmod-qmi_wwan_s|d' "$QMF"
+            echo "=== 改写后的驱动依赖 ==="
+            grep -n "INCLUDE_vendor-qmi-wwan\|INCLUDE_generic-qmi-wwan" "$QMF"
+          else
+            echo "!! 未找到 $QMF"; exit 1
+          fi
+
+      - name: 修复 Prism 已知缺陷（stop 死循环 + 高 CPU）
+        # 缺陷 1（stop 死循环）：prism-ctl 在 setup/teardown 路径有 8 处
+        #   `while ip rule del ...; do :; done` 无界循环：规则删不掉时
+        #   无限卡死，stop 连 Ctrl+C 都打不断。改成有界循环（最多 64 次），
+        #   正常场景行为不变，异常时兜底退出。
+        # 缺陷 2（持续高 CPU，上游 issue #79）：三处 `_has_multifd` 探测
+        #   `printf ok 10>&- 2>/dev/null || true` 在 BusyBox ash 上卡死，
+        #   shell 子进程持续 R 状态烧 CPU。去掉 `2>/dev/null` 即可。
+        run: |
+          cd openwrt
+          CTL=package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl
+          if [ ! -f "$CTL" ]; then
+            echo "!! 未找到 $CTL"; exit 1
+          fi
+          python3 - "$CTL" <<'PYEOF'
+          import re, sys
+          p = sys.argv[1]
+          s = open(p).read()
+          if '_prism_del_n' in s:
+              print('[prism-stopfix] 已打过补丁，跳过')
+              sys.exit(0)
+          pat = re.compile(r'while (ip(?: -6)? rule del pref "\$[A-Z_]+") 2>/dev/null; do :; done')
+          def repl(m):
+              return ('_prism_del_n=0; while [ "$_prism_del_n" -lt 64 ] && '
+                      + m.group(1) + ' 2>/dev/null; '
+                      'do _prism_del_n=$((_prism_del_n + 1)); done')
+          s2, n = pat.subn(repl, s)
+          if n == 0:
+              # 上游已自带修复（有界循环 + 64 次 retry cap），无需再打补丁。
+              # 改为幂等跳过：上游更新后旧模式消失不应让整个构建失败。
+              print('[prism-stopfix] 未找到旧式无界循环（上游已自带修复），跳过')
+              sys.exit(0)
+          open(p, 'w').write(s2)
+          print('[prism-stopfix] 修补 %d 处无界循环' % n)
+          if n != 8:
+              print('[prism-stopfix] 警告：预期 8 处，实际 %d 处' % n)
+          PYEOF
+          sh -n "$CTL" || { echo "!! 修补后 prism-ctl 语法错误"; exit 1; }
+          echo "=== stop 死循环修补结果 ==="
+          echo "有界循环数(本地补丁): $(grep -c '_prism_del_n=0' "$CTL")"
+          echo "有界循环数(上游自带): $(grep -c 'rule del pref .*|| break' "$CTL")"
+          echo "残留无界循环: $(grep -c 'while ip .*rule del.*do :; done' "$CTL")"
+
+          # 缺陷 2：issue #79 的 BusyBox ash 多位 FD 探测卡死（持续高 CPU）。
+          # 三处文件里的 `printf ok 10>&- 2>/dev/null || true` 改为
+          # `printf ok 10>&- || true`，去掉会导致 ash 卡住的 2>/dev/null。
+          python3 - <<'PYEOF'
+          import os
+          files = [
+              'package/fxfall/luci-app-prism/root/etc/init.d/prism',
+              'package/fxfall/luci-app-prism/root/etc/hotplug.d/net/95-prism',
+              'package/fxfall/luci-app-prism/root/usr/libexec/prism/fw4-include.sh',
+          ]
+          old = 'printf ok 10>&- 2>/dev/null || true'
+          new = 'printf ok 10>&- || true'
+          total = 0
+          for f in files:
+              if not os.path.isfile(f):
+                  print('[prism-cpufix] 跳过不存在: %s' % f)
+                  continue
+              s = open(f).read()
+              if old not in s:
+                  print('[prism-cpufix] 已修补或无目标: %s' % f)
+                  continue
+              n = s.count(old)
+              open(f, 'w').write(s.replace(old, new))
+              total += n
+              print('[prism-cpufix] 修补 %d 处: %s' % (n, f))
+          print('[prism-cpufix] 共修补 %d 处' % total)
+          if total == 0:
+              print('[prism-cpufix] 警告：未命中任何目标')
+          PYEOF
+          for f in package/fxfall/luci-app-prism/root/etc/init.d/prism \
+                   package/fxfall/luci-app-prism/root/etc/hotplug.d/net/95-prism \
+                   package/fxfall/luci-app-prism/root/usr/libexec/prism/fw4-include.sh; do
+            [ -f "$f" ] && sh -n "$f" || { echo "!! 语法错误: $f"; exit 1; }
+          done
+          echo "=== 高 CPU 修补结果 ==="
+          echo "残留问题探测: $(grep -rl 'printf ok 10>&- 2>/dev/null || true' package/fxfall/luci-app-prism/ | wc -l) 个文件"
+
+      - name: 生成编译配置
+        run: |
+          cd openwrt
+          cat > .config << 'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_${{ matrix.device }}=y
+
+          # ===== 基础 =====
+          CONFIG_TARGET_MULTI_PROFILE=n
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256
+          CONFIG_TARGET_UBIFS_FREE_SPACE_FIXUP=y
+          CONFIG_DEVEL=y
+          CONFIG_BUILD_LOG=y
+          CONFIG_CCACHE=y
+
+          # ===== 代理插件 =====
+          # OpenClash 已从固件移除：与 Prism 抢 TUN/路由表/DNS，用户明确不要。
+          # CONFIG_PACKAGE_luci-app-openclash is not set
+          CONFIG_PACKAGE_luci-app-passwall=y
+
+          # PassWall 的 Shadowsocks-Rust 客户端在 aarch64 上默认开启，会 select
+          # shadowsocks-rust-sslocal -> 需要从源码编译 host rust；rust 1.94.0 的
+          # CI 预编译 LLVM 已被 rust-lang 清理（HTTP 404），必然失败。
+          # 关掉 Rust 版 SS 客户端，SS/SSR 协议由 Prism(mihomo) / PassWall 承担。
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client is not set
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server is not set
+          # CONFIG_PACKAGE_shadowsocks-rust-sslocal is not set
+          # CONFIG_PACKAGE_shadowsocks-rust-ssserver is not set
+          # CONFIG_PACKAGE_dns2socks-rust is not set
+          # ruby 4.0 的 JIT 在 aarch64 上默认 y，同样拉入 rust/host，必须关闭
+          # CONFIG_RUBY_ENABLE_YJIT is not set
+          # CONFIG_RUBY_ENABLE_ZJIT is not set
+
+          # ===== USB 4G/5G 通用驱动 =====
+          CONFIG_PACKAGE_kmod-usb2=y
+          CONFIG_PACKAGE_kmod-usb3=y
+          CONFIG_PACKAGE_kmod-usb-acm=y
+          CONFIG_PACKAGE_kmod-usb-serial=y
+          CONFIG_PACKAGE_kmod-usb-serial-option=y
+          CONFIG_PACKAGE_kmod-usb-serial-qualcomm=y
+          CONFIG_PACKAGE_kmod-usb-serial-wwan=y
+          CONFIG_PACKAGE_kmod-usb-wdm=y
+          CONFIG_PACKAGE_kmod-usb-net=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ncm=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
+          CONFIG_PACKAGE_kmod-usb-net-rndis=y
+          CONFIG_PACKAGE_kmod-usb-net-huawei-cdc-ncm=y
+          CONFIG_PACKAGE_kmod-usb-net-ipheth=y
+          CONFIG_PACKAGE_kmod-usb-net-sierrawireless=y
+          CONFIG_PACKAGE_kmod-usb-net-sr9700=y
+          CONFIG_PACKAGE_kmod-usb-net-rtl8152=y
+          CONFIG_PACKAGE_kmod-mii=y
+          CONFIG_PACKAGE_kmod-usb-storage=y
+          CONFIG_PACKAGE_kmod-usb-storage-extras=y
+          CONFIG_PACKAGE_kmod-scsi-core=y
+          CONFIG_PACKAGE_usbutils=y
+
+          # ===== 厂商专用 QMI 驱动 =====
+          # 注意：厂商版与内核自带 usb-net-qmi-wwan 注册同一批 USB ID，
+          # 会争抢接口，因此关闭内核自带版本，只用厂商版。
+          # CONFIG_PACKAGE_kmod-usb-net-qmi-wwan is not set
+          CONFIG_PACKAGE_kmod-usb-net-qmi-wwan-quectel=y
+          CONFIG_PACKAGE_kmod-usb-net-qmi-wwan-fibocom=y
+
+          # ===== QModem（蜂窝管理，来自 qmodem feed 最新源码）=====
+          CONFIG_PACKAGE_qmodem=y
+          CONFIG_PACKAGE_luci-app-qmodem-next=y
+          CONFIG_PACKAGE_luci-i18n-qmodem-next-zh-cn=y
+
+          # PCIe MHI 驱动必须关闭：vendor 源码用 pci_request_region() 等已不再
+          # 导出的 API，且其 "PCIe MSI is not support by this soc" 的 #error
+          # 在 ZX279133 上无法满足。纯 USB 模组完全不需要它。
+          # INCLUDE_ADD_PCI_SUPPORT 默认 n，这里显式兜底。
+          # CONFIG_PACKAGE_qmodem_INCLUDE_ADD_PCI_SUPPORT is not set
+          # CONFIG_PACKAGE_kmod-pcie_mhi is not set
+
+          # ===== ZTE 平台专用应用 =====
+          # 全部来自上游 package/zte，除双槽固件切换（仅 SR1010 有意义）外全开。
+          # 说明：luci-app-zte-pon / luci-app-zte-sqm / zte-pon-tools / zte-core /
+          # zx-sec-ctl 已被 target 的 Config.in select 默认编入，此处显式声明，
+          # 防止上游改动 default 条件后静默丢失。
+          CONFIG_PACKAGE_luci-app-zte-pon=y
+          CONFIG_PACKAGE_zte-pon-tools=y
+          CONFIG_PACKAGE_zte-core=y
+          CONFIG_PACKAGE_luci-app-zte-sqm=y
+          CONFIG_PACKAGE_npu-qos=y
+          CONFIG_PACKAGE_sqm-npu-policy=y
+          CONFIG_PACKAGE_luci-app-zte-iptv=y
+          CONFIG_PACKAGE_zte-iptv-msd=y
+          CONFIG_PACKAGE_zte-iptv-omcproxy=y
+          CONFIG_PACKAGE_zx-sec-ctl=y
+          # 双槽固件切换：只在 ZXSL C SR1010 上有第二个槽位，F7005MV3/SG350H 无槽可切，
+          # 装了只会多出无效菜单与后台服务，显式关闭。
+          # CONFIG_PACKAGE_luci-app-zte-fwslot is not set
+          # CONFIG_PACKAGE_zte-fwslot is not set
+
+          # ===== Prism 分流（编入镜像，默认不自启）=====
+          # 来自上游 package/fxfall/luci-app-prism，是 NPU 桥接的透明代理控制器。
+          # 定位与 PassWall 重叠（OpenClash 已移除），两者不要同时启用：
+          #   - Prism 用 TUN(prism0) + tproxy 7893 + DNS 1053，ctrl 9090
+          # 包内 /etc/config/prism 默认 enabled='0'，编进去不会自启，
+          # 需要时在 LuCI 里手动开启即可。切换前务必先把另一个 stop + disable。
+          # 依赖 kmod-npu-tun 已由 target.mk 默认编入，此处显式声明兜底。
+          CONFIG_PACKAGE_luci-app-prism=y
+          CONFIG_PACKAGE_kmod-npu-tun=y
+          CONFIG_PACKAGE_nftables-json=y
+          CONFIG_PACKAGE_kmod-nft-tproxy=y
+          CONFIG_PACKAGE_kmod-nft-socket=y
+          CONFIG_PACKAGE_uclient-fetch=y
+          CONFIG_PACKAGE_ca-bundle=y
+
+          # ===== fxfall 作者插件（用户指定加入）=====
+          # 来自上游 package/fxfall/，与 Prism 同作者。
+          # lumen: 纯 C 轻量网关（DDNS/证书/反代/端口转发/NAT66），默认不自启。
+          CONFIG_PACKAGE_luci-app-lumen=y
+          # flowproxy: nftables 分流控制器，依赖 nftables / ip-full / curl / jsonfilter。
+          CONFIG_PACKAGE_luci-app-flowproxy=y
+          # design 主题：源码 DEVICE_PACKAGES 已含，此处显式声明防止上游变动丢失。
+          CONFIG_PACKAGE_luci-theme-design=y
+
+          # ===== 用户指定新增插件（ddns-go / ddnsto / adblock-fast）=====
+          # ddns-go: 新一代 DDNS 客户端（支持阿里云/腾讯云/Cloudflare 等）
+          CONFIG_PACKAGE_luci-app-ddns-go=y
+          # ddnsto: 内网穿透（源码已从 linkease 克隆到 package/）
+          CONFIG_PACKAGE_ddnsto=y
+          CONFIG_PACKAGE_luci-app-ddnsto=y
+          # adblock-fast: 轻量去广告（替代 adguardhome，体积更小，依赖 adblock-fast + rpcd-mod-ucode）
+          CONFIG_PACKAGE_luci-app-adblock-fast=y
+
+          # ===== Mesh 组网插件（v3-mesh 分支专属，三款都装）=====
+          # zte-meshd + luci-app-zte-mesh 已从 v4.0 移植到 v3.0 源码树。
+          # master/next 源码树里没有这两个包，故按分支条件声明，避免编译失败。
+          # 无 WiFi 机型装了会进入"有线 AC 控制器"模式，能建拓扑但不能组 WiFi mesh。
+
+          # ===== 磁盘管理（DiskMan）=====
+          # LuCI 里给"磁盘管理"菜单：分区表、格式化、挂载点、SMART 信息。
+          # ext4 / ntfs3 / exfat / fat32 全支持，插 U 盘或移动硬盘可直接操作。
+          # RAID 与 btrfs 在 256MiB 机型上收益低、体积大，显式关掉。
+          CONFIG_PACKAGE_luci-app-diskman=y
+          CONFIG_PACKAGE_luci-i18n-diskman-zh-cn=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_parted=y
+          CONFIG_PACKAGE_e2fsprogs=y
+          CONFIG_PACKAGE_dosfstools=y
+          CONFIG_PACKAGE_blkid=y
+          CONFIG_PACKAGE_exfat-mkfs=y
+          CONFIG_PACKAGE_exfat-fsck=y
+          CONFIG_PACKAGE_kmod-fs-ntfs3=y
+          CONFIG_PACKAGE_kmod-fs-msdos=y
+          CONFIG_PACKAGE_kmod-fs-exfat=y
+          CONFIG_PACKAGE_kmod-nls-cp936=y
+          CONFIG_PACKAGE_kmod-nls-cp932=y
+          CONFIG_PACKAGE_kmod-nls-cp950=y
+          CONFIG_PACKAGE_lsblk=y
+          CONFIG_PACKAGE_smartmontools=y
+          CONFIG_PACKAGE_block-mount=y
+          # CONFIG_PACKAGE_luci-app-diskman_INCLUDE_btrfs_progs is not set
+          # CONFIG_PACKAGE_luci-app-diskman_INCLUDE_mdadm is not set
+          # CONFIG_PACKAGE_luci-app-diskman_INCLUDE_kmod_md_raid456 is not set
+          # CONFIG_PACKAGE_luci-app-diskman_INCLUDE_kmod_md_linears is not set
+
+          # ===== 其余常用插件 =====
+          CONFIG_PACKAGE_luci-app-ddns=y
+          CONFIG_PACKAGE_ddns-scripts=y
+          CONFIG_PACKAGE_luci-app-nlbwmon=y
+          CONFIG_PACKAGE_luci-app-wol=y
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_miniupnpd=y
+          CONFIG_PACKAGE_luci-app-vlmcsd=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-app-filetransfer=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_wget-ssl=y
+          CONFIG_PACKAGE_htop=y
+          CONFIG_PACKAGE_nano=y
+          CONFIG_PACKAGE_lsof=y
+          CONFIG_PACKAGE_kmod-inet-diag=y
+          CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y
+          CONFIG_PACKAGE_libcap=y
+          CONFIG_PACKAGE_libopenssl=y
+          CONFIG_PACKAGE_ip-full=y
+          CONFIG_PACKAGE_tcpdump-mini=y
+
+          # ===== luci 中文 =====
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-opkg-zh-cn=y
+          EOF
+
+          # ===== SR1010 双槽切换插件（仅这两款有第二槽位）=====
+          # 上游 SR1010 profile 默认带 zte-fwslot，可与原厂系统互切。
+          # 原 build.yml 为了无槽机型显式关闭了它；这里对 SR1010 两款开回来，
+          # 否则固件会失去双槽互切能力。其余三款保持与原配置一致（不装）。
+          case "${{ matrix.device }}" in
+            zte_zxslc-sr1010|zte_zxslc-sr1010-max)
+              echo "CONFIG_PACKAGE_zte-fwslot=y" >> .config
+              echo "CONFIG_PACKAGE_luci-app-zte-fwslot=y" >> .config
+              echo "CONFIG_PACKAGE_luci-i18n-zte-fwslot-zh-cn=y" >> .config
+              echo "=== SR1010: 已开启原厂双槽互切插件 ==="
+              ;;
+            *)
+              echo "=== 非 SR1010：保持关闭双槽插件（与原三款配置一致）==="
+              ;;
+          esac
+
+          # v3-mesh 分支：三款都装 Mesh 插件（profile 无默认包，显式声明）
+          if [ "$REPO_BRANCH" = "v3-mesh" ]; then
+            echo "CONFIG_PACKAGE_zte-meshd=y" >> .config
+            echo "CONFIG_PACKAGE_luci-app-zte-mesh=y" >> .config
+            echo "=== v3-mesh 分支：三款设备均已加入 Mesh 插件 ==="
+          fi
+
+          # 保证 Rust 相关一定关闭（用户自定义 .config 优先）
+          echo "CONFIG_PACKAGE_luci-app-passwall=y" >> .config
+          echo "# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client is not set" >> .config
+          echo "# CONFIG_PACKAGE_shadowsocks-rust-sslocal is not set" >> .config
+          echo "# CONFIG_RUBY_ENABLE_YJIT is not set" >> .config
+          echo "# CONFIG_RUBY_ENABLE_ZJIT is not set" >> .config
+
+          # ===== AV5 WiFi：上游原生 mt76（kmod-mt7915e）=====
+          # 上游 467752e9 (2026-12-10) 已将 G7615AV5 WiFi 从闭源 mtwifi
+          # 切换为原生 mac80211/mt76，并移除 zte-mt7916-mtwifi 等闭源包。
+          # 原生 WiFi 已由上游 DEVICE_PACKAGES 默认启用（kmod-mt7915e +
+          # kmod-mt7916-firmware + wpad-openssl + zte-wlan-caldata），
+          # 故此处不再注入任何 mtwifi 配置，也不得关闭 cfg80211/mt76。
+          # F7005MV3/SG350H 无 WiFi，不受影响。
+
+          # ===== 修补 cpufreq 服务（上游 bug）=====
+          # 包位于 package/emortal/cpufreq（ZWRT 自带），不是 luci feed。
+          # 实测两个缺陷叠加，会导致切换 governor 后整机 DHCP 挂死，
+          # 客户端只能拿到 169.254.x.x：
+          #
+          # 缺陷 1：files/cpufreq.init 的 start_service() 里用 `&& return`
+          #   跳过未配置的 policy。return 在循环内会跳出整个 start_service，
+          #   procd 实例注册被跳过，init 脚本以非 0 退出。START=15 排在
+          #   dnsmasq 之前，连锁拖死后续服务。改为 continue，只跳过该 policy。
+          #
+          # 缺陷 2：LuCI 前端 cpufreq.js 在 render() 里把 HiddenValue 'set'
+          #   塞进 global 节，so.load 固定返回 1。只有用户点过保存才会真正
+          #   落盘；仅切换 governor 并点"应用"时 key 可能不落盘，
+          #   于是 10-cpufreq 每次开机重跑并回写 schedutil，
+          #   同时表现为"表格错误"。这里在 init 服务里兜底自写该键。
+          #
+          # 补丁在构建期施加，幂等，并在修补后自检。
+          CPU_PKG="package/emortal/cpufreq"
+          if [ -f "$CPU_PKG/files/cpufreq.init" ]; then
+            echo "[patch] 修补 $CPU_PKG/files/cpufreq.init"
+            if grep -q 'config_get "$NAME" "governor$i")" \] && return' "$CPU_PKG/files/cpufreq.init"; then
+              sed -i 's|\[ -z "$(config_get "$NAME" "governor$i")" \] && return|[ -z "$(config_get "$NAME" "governor$i")" ] \&\& continue|' "$CPU_PKG/files/cpufreq.init"
+              echo "  -> return 已改为 continue"
+            else
+              echo "  -> (跳过) 未找到目标 return 语句"
+            fi
+            if grep -n '\] && return' "$CPU_PKG/files/cpufreq.init"; then
+              echo "  !! 自检失败：仍有 return 残留"; exit 1
+            fi
+            # 兜底：服务启动时确保 global.set=1，避免 uci-defaults 反复覆盖
+            # 注意：替换文本里含 "||"，不能用作 s 的分隔符，这里用 # 和 @
+            if ! grep -q 'cpufreq.global.set' "$CPU_PKG/files/cpufreq.init"; then
+              cp "$CPU_PKG/files/cpufreq.init" /tmp/cpufreq.init.bak
+              # 先插入一行标记，再用 awk 精确控制，避免 sed 分隔符与特殊字符冲突
+              awk '
+                /^\tconfig_load "\$NAME"$/ && !done {
+                  print;
+                  print "\t# 兜底：标记已初始化，防止 10-cpufreq 每次启动回写默认值";
+                  print "\t[ -n \"$(uci -q get cpufreq.global.set)\" ] || { uci -q set cpufreq.global.set=1; uci -q commit cpufreq; }";
+                  done=1;
+                  next;
+                }
+                { print }
+              ' /tmp/cpufreq.init.bak > "$CPU_PKG/files/cpufreq.init" || cp /tmp/cpufreq.init.bak "$CPU_PKG/files/cpufreq.init"
+              if grep -q 'cpufreq.global.set' "$CPU_PKG/files/cpufreq.init"; then
+                echo "  -> 已加入 global.set 兜底"
+              else
+                echo "  -> (警告) global.set 兜底未插入，回滚并继续"
+                cp /tmp/cpufreq.init.bak "$CPU_PKG/files/cpufreq.init"
+              fi
+            fi
+            echo "  -> 自检通过"
+            grep -n 'continue\|global.set' "$CPU_PKG/files/cpufreq.init" || true
+          else
+            echo "[patch] 未找到 $CPU_PKG/files/cpufreq.init，跳过（上游可能已修正）"
+          fi
+
+          # 显式声明 cpufreq 与 luci-app-cpufreq，防止上游改动 default 后丢失。
+          echo "CONFIG_PACKAGE_cpufreq=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-cpufreq=y" >> .config
+
+          # initramfs 开关：救砖镜像。关闭可显著减小镜像、避免 SG350H 超槽位。
+          # 优先用 matrix 的按设备开关；workflow_dispatch 手动选 false 可全局关闭。
+          if [ "${{ matrix.initramfs }}" = "false" ] || \
+             [ "${{ github.event.inputs.use_initramfs }}" = "false" ]; then
+            echo "# CONFIG_TARGET_ROOTFS_INITRAMFS is not set" >> .config
+            echo "initramfs: 已关闭（仅出 sysupgrade）"
+          else
+            echo "initramfs: 已开启（同时出 .itb 救砖镜像）"
+          fi
+
+          make defconfig
+
+          echo "=== 设备配置 ==="
+          grep -E "TARGET_zte_zx279133_DEVICE" .config
+          echo "=== 关键插件 ==="
+          grep -E "PACKAGE_(luci-app-(passwall|prism|qmodem-next)|qmodem)=" .config
+          echo "=== OpenClash 应未选中 ==="
+          grep -E "PACKAGE_luci-app-openclash=" .config && echo "!! OpenClash 仍被选中" || echo "OK：OpenClash 已移除"
+          echo "=== 厂商 QMI 驱动 ==="
+          grep -E "PACKAGE_kmod-usb-net-qmi-wwan(-quectel|-fibocom)?=" .config
+          echo "=== pcie_mhi 应未选中 ==="
+          grep -E "PACKAGE_kmod-pcie_mhi=|PACKAGE_qmodem_INCLUDE_ADD_PCI_SUPPORT=" .config && echo "!! 仍被选中" || echo "OK：未选中"
+          echo "=== rust 依赖（应全空）==="
+          grep -E "(SHADOWSOCKS_RUST|shadowsocks-rust|PACKAGE_rust=|dns2socks-rust)" .config || echo "OK：无 rust 依赖"
+          echo "=== AV5 WiFi 配置（原生 mt76；仅 AV5 应有输出）==="
+          grep -E "PACKAGE_(kmod-mt7915e|kmod-mt7916-firmware|wpad-openssl)=" .config || echo "（非 AV5 设备，符合预期）"
+          grep -E "PACKAGE_(kmod-zte-mt7916-mtwifi|zte-mtwifi-support|luci-app-zte-mtwifi)=" .config && echo "!! 闭源 mtwifi 仍被选中（上游已移除，应排查）" || echo "OK：无已移除的闭源 mtwifi 包"
+
+      - name: 注入 CPU 超频失败看门狗（连续重启自动回退默认频率）
+        run: |
+          cd openwrt
+          # 用 OpenWrt 标准 files/ 覆盖机制把脚本塞进 rootfs，
+          # 不改动上游源码包，避免 make defconfig 时被清理。
+          mkdir -p files/etc/init.d
+          cp ../cpufreq-failsafe.init files/etc/init.d/cpufreq-failsafe
+          chmod 755 files/etc/init.d/cpufreq-failsafe
+          # 开机自启：rc.common 脚本靠 /etc/rc.d/Sxx 软链启用。
+          # START=14，早于 cpufreq 的 START=15，保证先回退再应用频率。
+          mkdir -p files/etc/rc.d
+          ln -sf ../init.d/cpufreq-failsafe files/etc/rc.d/S14cpufreq-failsafe
+          # 自检：脚本到位、可执行、软链正确、关键参数无误
+          grep -q 'THRESHOLD=3' files/etc/init.d/cpufreq-failsafe || { echo "!! 看门狗脚本不完整"; exit 1; }
+          grep -q 'DEF_MAX="1000000"' files/etc/init.d/cpufreq-failsafe || { echo "!! 默认频率参数缺失"; exit 1; }
+          [ -x files/etc/init.d/cpufreq-failsafe ] || { echo "!! 脚本不可执行"; exit 1; }
+          [ -L files/etc/rc.d/S14cpufreq-failsafe ] || { echo "!! 自启软链缺失"; exit 1; }
+          sh -n files/etc/init.d/cpufreq-failsafe || { echo "!! 脚本语法错误"; exit 1; }
+          echo "=== 看门狗注入结果 ==="
+          ls -l files/etc/init.d/cpufreq-failsafe files/etc/rc.d/S14cpufreq-failsafe
+
+      - name: 复用源码包下载缓存
+        run: |
+          cd openwrt
+          if [ -d ../openwrt-dl ] && [ "$(ls -A ../openwrt-dl 2>/dev/null | wc -l)" -gt 0 ]; then
+            echo "复用已缓存源码包: $(ls ../openwrt-dl | wc -l) 个"
+            cp -an ../openwrt-dl/* dl/ 2>/dev/null || true
+          fi
+          mkdir -p ../openwrt-dl
+
+      - name: 下载源码包
+        run: |
+          cd openwrt
+          make download -j8 || make download -j1 V=s
+
+      - name: 注入驱动兼容补丁钩子
+        run: |
+          cd openwrt
+          cp ../kcompat_km.py /tmp/kcompat_km.py
+          python3 -c "import ast;ast.parse(open('/tmp/kcompat_km.py').read())" || { echo "!! 补丁脚本语法错误"; exit 1; }
+
+          for pair in \
+            "feeds/packages/kernel/fibocom-qmi-wwan:qmi_wwan_f.c" \
+            "feeds/packages/kernel/quectel-qmi-wwan:qmi_wwan_q.c" ; do
+            mk="${pair%%:*}"; src="${pair##*:}"
+            [ -f "$mk/Makefile" ] || { echo "!! 缺少 $mk/Makefile"; exit 1; }
+            python3 /tmp/kcompat_km.py --inject "$mk/Makefile" "$src" || exit 1
+            grep -q "kcompat_km.py" "$mk/Makefile" || { echo "!! 注入校验失败: $mk"; exit 1; }
+          done
+          echo "=== 注入后的 Build/Compile ==="
+          grep -A4 "^define Build/Compile" feeds/packages/kernel/quectel-qmi-wwan/Makefile
+
+      - name: 编译固件
+        run: |
+          cd openwrt
+          set -o pipefail
+          # 首次并行编译；失败则并行 V=s 增量重试，几分钟即可看到具体错误，
+          # 避免以前 "make -j1 V=s" 串行全量重跑 3~5 小时才吐出同一行错误。
+          if ! make -j$(nproc) 2>&1 | tee /tmp/build1.log | tail -100; then
+            echo "::warning::首次编译失败，改用并行 V=s 重试以定位具体错误"
+            make -j$(nproc) V=s > /tmp/build_vs.log 2>&1 || true
+            echo "===== 错误摘要 ====="
+            grep -nE "error:|Error [0-9]+|undefined!|failed to build|No such file" /tmp/build_vs.log | tail -40 || true
+            echo "===== 失败包 compile 日志尾部 ====="
+            for d in $(find build_dir -name "compile.txt" 2>/dev/null | head -5); do
+              echo "--- $d ---"; tail -30 "$d"
+            done
+            exit 1
+          fi
+
+      - name: 保存源码包到缓存 & ccache 统计
+        run: |
+          cd openwrt
+          echo "=== ccache 命中统计 ==="
+          ccache -s 2>/dev/null || true
+          echo "=== 同步源码包到缓存目录 ==="
+          mkdir -p ../openwrt-dl
+          [ -d dl ] && cp -an dl/* ../openwrt-dl/ 2>/dev/null || true
+          echo "缓存源码包: $(ls ../openwrt-dl 2>/dev/null | wc -l) 个"
+
+      - name: 整理产物
+        run: |
+          cd openwrt
+          mkdir -p ../firmware
+          find bin/targets -type f \( -name "*-squashfs-sysupgrade.bin" -o -name "*.itb" \) \
+            -exec cp -v {} ../firmware/ \;
+          find bin/targets -name "profiles.json" -exec cp -v {} ../firmware/ \;
+          echo "=== 产物清单 ==="
+          ls -lh ../firmware/
+          cd ../firmware && sha256sum * > sha256sums.txt && cat sha256sums.txt
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZTEWRT-extra-${{ matrix.device }}
+          path: firmware/*
+          retention-days: 15
+
+      - name: 发布 Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-extra-${{ github.run_number }}-${{ env.REPO_BRANCH }}-${{ matrix.device }}
+          name: ZTEWRT Extra Build ${{ github.run_number }} [${{ env.REPO_BRANCH }}] - ${{ matrix.device_name }}
+          body: |
+            源码提交：`${{ env.SOURCECOMMIT }}`
+            设备：${{ matrix.device_name }}
+            构建号：${{ github.run_number }}
+            源码分支：${{ env.REPO_BRANCH }}${{ env.REPO_BRANCH == 'next' && '（测试分支，未实机充分验证）' || '' }}
+
+            **产物**
+            - `*-squashfs-sysupgrade.bin`：常规升级固件
+            - `*-initramfs.itb`：救砖/试运行镜像（不写 flash）
+
+            **重要**：initramfs 镜像仅用于临时启动，重启后失效。
+          files: firmware/*
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
