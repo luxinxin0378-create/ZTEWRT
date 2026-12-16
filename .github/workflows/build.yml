@@ -30,8 +30,6 @@ concurrency:
 
 env:
   REPO_URL: ${{ inputs.repo_branch == 'v3-mesh' && 'https://github.com/luxinxin0378-create/ZTEWRT.git' || 'https://github.com/fxfall/ZWRT.git' }}
-  # 实际编译分支：由矩阵行的 repo_branch 决定（master=3款 / next=9款）
-  REPO_BRANCH: ${{ matrix.repo_branch }}
   # 版本标识：用于 Release 标签 / 产物名，避免 3.0 与 4.0 混淆
   SOURCE_TAG: ${{ inputs.repo_branch == 'next' && 'v4.0' || (inputs.repo_branch == 'v3-mesh' && 'v3.0-mesh' || 'stable') }}
   VERSION_NAME: ${{ inputs.repo_branch == 'next' && 'v4.0 测试版' || (inputs.repo_branch == 'v3-mesh' && 'v3.0 + Mesh 插件' || '稳定版 master') }}
@@ -40,7 +38,10 @@ env:
 jobs:
   build:
     name: Build ${{ matrix.device_name }} [${{ matrix.repo_branch }}]
-    if: ${{ inputs.repo_branch == matrix.repo_branch }}
+    # job 级 env 才允许引用 matrix
+    if: inputs.repo_branch == matrix.repo_branch
+    env:
+      REPO_BRANCH: ${{ matrix.repo_branch }}
     runs-on: ubuntu-22.04
     timeout-minutes: 300
     strategy:
