@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       repo_branch:
-        description: '源码分支（master=稳定 / next=测试v4.0 / v3-mesh=v3.0+Mesh插件）'
+        description: '源码分支（master=稳定v3.0 / next=测试v4.0 / v3-mesh=测试v3.0）'
         required: false
         default: 'master'
         type: choice
@@ -31,8 +31,8 @@ concurrency:
 env:
   REPO_URL: ${{ inputs.repo_branch == 'v3-mesh' && 'https://github.com/luxinxin0378-create/ZTEWRT.git' || 'https://github.com/fxfall/ZWRT.git' }}
   # 版本标识：用于 Release 标签 / 产物名，避免 3.0 与 4.0 混淆
-  SOURCE_TAG: ${{ inputs.repo_branch == 'next' && 'v4.0' || (inputs.repo_branch == 'v3-mesh' && 'v3.0-mesh' || 'stable') }}
-  VERSION_NAME: ${{ inputs.repo_branch == 'next' && 'v4.0 测试版' || (inputs.repo_branch == 'v3-mesh' && 'v3.0 + Mesh 插件' || '稳定版 master') }}
+  SOURCE_TAG: ${{ inputs.repo_branch == 'next' && 'v4.0' || (inputs.repo_branch == 'v3-mesh' && 'v3.0' || 'v3.0-stable') }}
+  VERSION_NAME: ${{ inputs.repo_branch == 'next' && 'v4.0 测试版' || (inputs.repo_branch == 'v3-mesh' && 'v3.0 测试版' || 'v3.0 稳定版') }}
   TZ: Asia/Shanghai
 
 jobs:
@@ -484,10 +484,10 @@ jobs:
           # adblock-fast: 轻量去广告（替代 adguardhome，体积更小，依赖 adblock-fast + rpcd-mod-ucode）
           CONFIG_PACKAGE_luci-app-adblock-fast=y
 
-          # ===== Mesh 组网插件（v3-mesh 分支专属，三款都装）=====
-          # zte-meshd + luci-app-zte-mesh 已从 v4.0 移植到 v3.0 源码树。
-          # master/next 源码树里没有这两个包，故按分支条件声明，避免编译失败。
-          # 无 WiFi 机型装了会进入"有线 AC 控制器"模式，能建拓扑但不能组 WiFi mesh。
+          # ===== Mesh 组网插件（v3.0 / v4.0 均内置，见下方按分支追加）=====
+          # next（v4.0）与 v3-mesh（v3.0）源码均带 zte-meshd + luci-app-zte-mesh，
+          # 所有机型统一追加启用；无 WiFi 机型进入"有线 AC 控制器"模式。
+          # master（稳定版）源码树无这两个包，不追加。
 
           # ===== 磁盘管理（DiskMan）=====
           # LuCI 里给"磁盘管理"菜单：分区表、格式化、挂载点、SMART 信息。
@@ -545,11 +545,11 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-opkg-zh-cn=y
           EOF
 
-          # v3-mesh 分支：三款都装 Mesh 插件（profile 无默认包，显式声明）
-          if [ "$REPO_BRANCH" = "v3-mesh" ]; then
+          # v3.0(v3-mesh) / v4.0(next)：所有机型统一装 Mesh 插件
+          if [ "$REPO_BRANCH" = "v3-mesh" ] || [ "$REPO_BRANCH" = "next" ]; then
             echo "CONFIG_PACKAGE_zte-meshd=y" >> .config
             echo "CONFIG_PACKAGE_luci-app-zte-mesh=y" >> .config
-            echo "=== v3-mesh 分支：三款设备均已加入 Mesh 插件 ==="
+            echo "=== $REPO_BRANCH：已为全部机型加入 Mesh 插件 ==="
           fi
 
           # 保证 Rust 相关一定关闭（用户自定义 .config 优先）
