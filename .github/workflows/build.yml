@@ -288,8 +288,8 @@ jobs:
               rm -rf /tmp/mesh-src
               sleep 4
             done
-            [ -d /tmp/mesh-src/package/zte ] || { echo "!! mesh 源码拉取失败，终止"; exit 1; }
-            ( cd /tmp/mesh-src && git sparse-checkout set package/zte/zte-meshd package/zte/luci-app-zte-mesh )
+            # --sparse 克隆后工作区只有根目录，必须先设置稀疏检出路径再校验
+            ( cd /tmp/mesh-src && git sparse-checkout set package/zte/zte-meshd package/zte/luci-app-zte-mesh ) || { echo "!! mesh sparse-checkout 失败，终止"; exit 1; }
             [ -f /tmp/mesh-src/package/zte/zte-meshd/Makefile ] || { echo "!! mesh 包目录不完整，终止"; exit 1; }
             mkdir -p package/zte
             cp -a /tmp/mesh-src/package/zte/zte-meshd package/zte/zte-meshd
