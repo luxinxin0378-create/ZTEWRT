@@ -273,6 +273,32 @@ jobs:
           cp -a /tmp/easytier-src/version.mk package/version.mk
           ls -d package/easytier package/easytier-noweb package/luci-app-easytier
 
+          # zte-meshd / luci-app-zte-mesh 仅存在于 next 分支源码树；
+          # master（稳定版）没有这两个包，按需从上游 next 稀疏克隆移植进来，
+          # 这样稳定版也能带 Mesh 插件（与之前 v3-mesh 分支验证过的做法一致）。
+          if [ ! -d package/zte/zte-meshd ] || [ ! -d package/zte/luci-app-zte-mesh ]; then
+            echo "=== 拉取 zte-mesh 插件源码（从 next 分支移植）==="
+            rm -rf /tmp/mesh-src
+            for i in 1 2 3 4 5; do
+              if git clone --quiet --depth 1 --filter=blob:none --sparse -b next https://github.com/fxfall/ZWRT.git /tmp/mesh-src; then
+                echo "mesh 源码克隆成功"
+                break
+              fi
+              echo "第 $i 次克隆失败，重试"
+              rm -rf /tmp/mesh-src
+              sleep 4
+            done
+            [ -d /tmp/mesh-src/package/zte ] || { echo "!! mesh 源码拉取失败，终止"; exit 1; }
+            ( cd /tmp/mesh-src && git sparse-checkout set package/zte/zte-meshd package/zte/luci-app-zte-mesh )
+            [ -f /tmp/mesh-src/package/zte/zte-meshd/Makefile ] || { echo "!! mesh 包目录不完整，终止"; exit 1; }
+            mkdir -p package/zte
+            cp -a /tmp/mesh-src/package/zte/zte-meshd package/zte/zte-meshd
+            cp -a /tmp/mesh-src/package/zte/luci-app-zte-mesh package/zte/luci-app-zte-mesh
+            ls -d package/zte/zte-meshd package/zte/luci-app-zte-mesh
+          else
+            echo "=== 源码树已内置 zte-mesh 插件 ==="
+          fi
+
       - name: 校正 QModem 依赖与驱动选择
         run: |
           cd openwrt
@@ -511,9 +537,9 @@ jobs:
           CONFIG_PACKAGE_luci-app-easytier=y
           CONFIG_PACKAGE_kmod-tun=y
 
-          # ===== Mesh 组网插件（v4.0 内置，next 分支所有机型统一追加）=====
+          # ===== Mesh 组网插件（稳定版与 v4.0 所有机型统一追加）=====
+          # next 源码树内置；master 源码树没有，由上面步骤从 next 移植。
           # 无 WiFi 机型进入"有线 AC 控制器"模式。
-          # master（稳定版）源码树无这两个包，不追加。
 
           # ===== 磁盘管理（DiskMan）=====
           # LuCI 里给"磁盘管理"菜单：分区表、格式化、挂载点、SMART 信息。
@@ -571,12 +597,10 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-opkg-zh-cn=y
           EOF
 
-          # v4.0(next)：所有机型统一装 Mesh 插件
-          if [ "$REPO_BRANCH" = "next" ]; then
-            echo "CONFIG_PACKAGE_zte-meshd=y" >> .config
-            echo "CONFIG_PACKAGE_luci-app-zte-mesh=y" >> .config
-            echo "=== next：已为全部机型加入 Mesh 插件 ==="
-          fi
+          # 稳定版(master) / v4.0(next)：所有机型统一装 Mesh 插件
+          echo "CONFIG_PACKAGE_zte-meshd=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-zte-mesh=y" >> .config
+          echo "=== $REPO_BRANCH：已为全部机型加入 Mesh 插件 ==="
 
           # 保证 Rust 相关一定关闭（用户自定义 .config 优先）
           echo "CONFIG_PACKAGE_luci-app-passwall=y" >> .config
