@@ -299,6 +299,50 @@ jobs:
             echo "=== 源码树已内置 zte-mesh 插件 ==="
           fi
 
+      - name: 修复 mesh 插件在 master 源码树的 NPU 头兼容性
+        run: |
+          cd openwrt
+          # master 源码树没有 v4.0 新增的 NPU mesh roam ioctl（next 的 737 补丁）。
+          # zte_mesh_transport.c 原逻辑只用 __has_include 判断头文件存在，
+          # 但 master 的 zte_npu_ctl.h 存在却缺 struct zte_npu_mesh_roam_req，
+          # 导致编译报 incomplete type。这里按宏是否存在回退到本地定义；
+          # 内核不支持该 ioctl 时返回 ENOTTY，运行时自动走软件路径。
+          if [ -f package/zte/zte-meshd/src/zte_mesh_transport.c ] && \
+             ! grep -rq "ZTE_NPU_CTL_IOC_MESH_ROAM" target/linux/zte/patches-7.3/ 2>/dev/null; then
+            python3 - <<'PYEOF'
+          import re
+          p = 'package/zte/zte-meshd/src/zte_mesh_transport.c'
+          s = open(p, encoding='utf-8').read()
+          pat = re.compile(
+              r'#if defined\(__has_include\) && __has_include\(<linux/zte_npu_ctl\.h>\)\n'
+              r'#include <linux/zte_npu_ctl\.h>\n#else\n.*?\n#endif\n', re.S)
+          new = (
+              '#if defined(__has_include) && __has_include(<linux/zte_npu_ctl.h>)\n'
+              '#include <linux/zte_npu_ctl.h>\n#endif\n'
+              '#ifndef ZTE_NPU_MESH_ROAM_F_ALL_BACKHAUL\n'
+              '#define ZTE_NPU_MESH_ROAM_F_ALL_BACKHAUL\t(1U << 0)\n#endif\n'
+              '#ifndef ZTE_NPU_CTL_IOC_MESH_ROAM\n'
+              '#ifndef ZTE_NPU_CTL_IOC_MAGIC\n'
+              "#define ZTE_NPU_CTL_IOC_MAGIC\t\t'N'\n#endif\n"
+              'struct zte_npu_mesh_roam_req {\n'
+              '\t__u8  sta_mac[6];\n\t__u16 vid;\n\t__u32 new_ifindex;\n'
+              '\t__u32 flags;\n\t__u32 flushed_fdb;\n\t__u32 flushed_flows;\n};\n'
+              '#define ZTE_NPU_CTL_IOC_MESH_ROAM \\\n'
+              '\t_IOWR(ZTE_NPU_CTL_IOC_MAGIC, 0x0b, struct zte_npu_mesh_roam_req)\n#endif\n'
+          )
+          if '#ifndef ZTE_NPU_CTL_IOC_MESH_ROAM' in s:
+              print('mesh NPU 兼容补丁已存在')
+          else:
+              s2, n = pat.subn(lambda m: new, s, count=1)
+              if n != 1:
+                  raise SystemExit('!! mesh 兼容补丁匹配失败')
+              open(p, 'w', encoding='utf-8').write(s2)
+              print('mesh NPU 兼容补丁已应用')
+          PYEOF
+          else
+            echo "mesh NPU 兼容补丁无需应用（源码树已支持或包不存在）"
+          fi
+
       - name: 校正 QModem 依赖与驱动选择
         run: |
           cd openwrt
