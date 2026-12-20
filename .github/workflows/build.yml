@@ -654,14 +654,22 @@ jobs:
           CPU_PKG="package/emortal/cpufreq"
           if [ -f "$CPU_PKG/files/cpufreq.init" ]; then
             echo "[patch] 修补 $CPU_PKG/files/cpufreq.init"
+            # 2026-12-20 起上游 cpufreq.init 已自带 continue（旧缺陷已修复），
+            # 正常应命中 "continue" 且循环内无 return；只有旧版才有该 return 缺陷。
             if grep -q 'config_get "$NAME" "governor$i")" \] && return' "$CPU_PKG/files/cpufreq.init"; then
               sed -i 's|\[ -z "$(config_get "$NAME" "governor$i")" \] && return|[ -z "$(config_get "$NAME" "governor$i")" ] \&\& continue|' "$CPU_PKG/files/cpufreq.init"
               echo "  -> return 已改为 continue"
+            elif grep -q 'config_get "$NAME" "governor$i")" \] && continue' "$CPU_PKG/files/cpufreq.init"; then
+              echo "  -> 上游已自带 continue，无需修改"
             else
-              echo "  -> (跳过) 未找到目标 return 语句"
+              echo "  -> (跳过) 未找到循环内 governor 判断语句（上游结构可能已变）"
             fi
-            if grep -n '\] && return' "$CPU_PKG/files/cpufreq.init"; then
-              echo "  !! 自检失败：仍有 return 残留"; exit 1
+            # 仅在循环内行（含 governor$i）做回归自检：旧缺陷形式必须消失。
+            BAD_LOOP_RETURN=$(grep -n 'governor\$i.*\] && return' "$CPU_PKG/files/cpufreq.init" || true)
+            if [ -n "$BAD_LOOP_RETURN" ]; then
+              echo "  !! 自检失败：循环内仍有 return 残留:"
+              echo "$BAD_LOOP_RETURN"
+              exit 1
             fi
             # 兜底：服务启动时确保 global.set=1，避免 uci-defaults 反复覆盖
             # 注意：替换文本里含 "||"，不能用作 s 的分隔符，这里用 # 和 @
