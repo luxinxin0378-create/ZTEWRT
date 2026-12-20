@@ -254,25 +254,6 @@ jobs:
           cp -a /tmp/ddnsto-src/luci-app-ddnsto package/luci-app-ddnsto
           ls -d package/ddnsto package/luci-app-ddnsto
 
-          # easytier 同样不在现有 feed 中，克隆作者仓库到 package/
-          # （easytier 核心 + easytier-noweb + luci-app-easytier，version.mk 为共享版本）
-          echo "=== 拉取 easytier 源码 ==="
-          rm -rf package/easytier package/easytier-noweb package/luci-app-easytier package/version.mk
-          for i in 1 2 3 4 5; do
-            if git clone --quiet --depth 1 https://github.com/EasyTier/luci-app-easytier.git /tmp/easytier-src; then
-              echo "easytier 源码克隆成功"
-              break
-            fi
-            echo "第 $i 次克隆失败，重试"
-            sleep 4
-          done
-          [ -f /tmp/easytier-src/easytier/Makefile ] || { echo "!! easytier 源码拉取失败，终止"; exit 1; }
-          cp -a /tmp/easytier-src/easytier package/easytier
-          cp -a /tmp/easytier-src/easytier-noweb package/easytier-noweb
-          cp -a /tmp/easytier-src/luci-app-easytier package/luci-app-easytier
-          cp -a /tmp/easytier-src/version.mk package/version.mk
-          ls -d package/easytier package/easytier-noweb package/luci-app-easytier
-
           # zte-meshd / luci-app-zte-mesh 仅存在于 next 分支源码树；
           # master（稳定版）没有这两个包，按需从上游 next 稀疏克隆移植进来，
           # 这样稳定版也能带 Mesh 插件（与之前 v3-mesh 分支验证过的做法一致）。
@@ -572,14 +553,6 @@ jobs:
           CONFIG_PACKAGE_luci-app-ddnsto=y
           # adblock-fast: 轻量去广告（替代 adguardhome，体积更小，依赖 adblock-fast + rpcd-mod-ucode）
           CONFIG_PACKAGE_luci-app-adblock-fast=y
-
-          # ===== 异地组网插件：只选 EasyTier =====
-          # 无公网 IP / 无 VPS 时 EasyTier 最省事：P2P 打洞 + 自带公共中继，
-          # 不依赖控制服务器，国内连通性比 Tailscale/ZeroTier 好。
-          # （Tailscale / ZeroTier 已放弃：需要各自的中继/控制面，且体积大）
-          CONFIG_PACKAGE_easytier=y
-          CONFIG_PACKAGE_luci-app-easytier=y
-          CONFIG_PACKAGE_kmod-tun=y
 
           # ===== Mesh 组网插件（稳定版与 v4.0 所有机型统一追加）=====
           # next 源码树内置；master 源码树没有，由上面步骤从 next 移植。
