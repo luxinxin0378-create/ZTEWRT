@@ -254,11 +254,11 @@ jobs:
           cp -a /tmp/ddnsto-src/luci-app-ddnsto package/luci-app-ddnsto
           ls -d package/ddnsto package/luci-app-ddnsto
 
-          # zte-meshd / luci-app-zte-mesh 仅存在于 next 分支源码树；
-          # master（稳定版）没有这两个包，按需从上游 next 稀疏克隆移植进来，
-          # 这样稳定版也能带 Mesh 插件（与之前 v3-mesh 分支验证过的做法一致）。
-          if [ ! -d package/zte/zte-meshd ] || [ ! -d package/zte/luci-app-zte-mesh ]; then
-            echo "=== 拉取 zte-mesh 插件源码（从 next 分支移植）==="
+          # zmesh 全家桶（package/fxfall/zmesh + zmesh-agent）仅存在于 next 分支源码树；
+          # master（稳定版）没有这些包，按需从上游 next 稀疏克隆移植进来，
+          # 这样稳定版也能带新 Mesh 插件（zmesh 1.1.0 / luci-app-zmesh / zmesh-agent）。
+          if [ ! -d package/fxfall/zmesh/zmesh ] || [ ! -d package/fxfall/zmesh/luci-app-zmesh ]; then
+            echo "=== 拉取 zmesh 插件源码（从 next 分支移植）==="
             rm -rf /tmp/mesh-src
             for i in 1 2 3 4 5; do
               if git clone --quiet --depth 1 --filter=blob:none --sparse -b next https://github.com/fxfall/ZWRT.git /tmp/mesh-src; then
@@ -270,58 +270,30 @@ jobs:
               sleep 4
             done
             # --sparse 克隆后工作区只有根目录，必须先设置稀疏检出路径再校验
-            ( cd /tmp/mesh-src && git sparse-checkout set package/zte/zte-meshd package/zte/luci-app-zte-mesh ) || { echo "!! mesh sparse-checkout 失败，终止"; exit 1; }
-            [ -f /tmp/mesh-src/package/zte/zte-meshd/Makefile ] || { echo "!! mesh 包目录不完整，终止"; exit 1; }
-            mkdir -p package/zte
-            cp -a /tmp/mesh-src/package/zte/zte-meshd package/zte/zte-meshd
-            cp -a /tmp/mesh-src/package/zte/luci-app-zte-mesh package/zte/luci-app-zte-mesh
-            ls -d package/zte/zte-meshd package/zte/luci-app-zte-mesh
+            ( cd /tmp/mesh-src && git sparse-checkout set package/fxfall/zmesh package/fxfall/zmesh-agent ) || { echo "!! mesh sparse-checkout 失败，终止"; exit 1; }
+            [ -f /tmp/mesh-src/package/fxfall/zmesh/zmesh/Makefile ] || { echo "!! zmesh 包目录不完整，终止"; exit 1; }
+            [ -f /tmp/mesh-src/package/fxfall/zmesh/luci-app-zmesh/Makefile ] || { echo "!! luci-app-zmesh 包目录不完整，终止"; exit 1; }
+            [ -f /tmp/mesh-src/package/fxfall/zmesh-agent/zmesh-agent/Makefile ] || { echo "!! zmesh-agent 包目录不完整，终止"; exit 1; }
+            mkdir -p package/fxfall
+            cp -a /tmp/mesh-src/package/fxfall/zmesh package/fxfall/zmesh
+            cp -a /tmp/mesh-src/package/fxfall/zmesh-agent package/fxfall/zmesh-agent
+            ls -d package/fxfall/zmesh package/fxfall/zmesh-agent
           else
-            echo "=== 源码树已内置 zte-mesh 插件 ==="
+            echo "=== 源码树已内置 zmesh 插件 ==="
           fi
 
-      - name: 修复 mesh 插件在 master 源码树的 NPU 头兼容性
+      - name: 修正 zmesh 在 master 源码树的 NPU 头兼容性
         run: |
           cd openwrt
-          # master 源码树没有 v4.0 新增的 NPU mesh roam ioctl（next 的 737 补丁）。
-          # zte_mesh_transport.c 原逻辑只用 __has_include 判断头文件存在，
-          # 但 master 的 zte_npu_ctl.h 存在却缺 struct zte_npu_mesh_roam_req，
-          # 导致编译报 incomplete type。这里按宏是否存在回退到本地定义；
-          # 内核不支持该 ioctl 时返回 ENOTTY，运行时自动走软件路径。
-          if [ -f package/zte/zte-meshd/src/zte_mesh_transport.c ] && \
-             ! grep -rq "ZTE_NPU_CTL_IOC_MESH_ROAM" target/linux/zte/patches-7.3/ 2>/dev/null; then
-            python3 - <<'PYEOF'
-          import re
-          p = 'package/zte/zte-meshd/src/zte_mesh_transport.c'
-          s = open(p, encoding='utf-8').read()
-          pat = re.compile(
-              r'#if defined\(__has_include\) && __has_include\(<linux/zte_npu_ctl\.h>\)\n'
-              r'#include <linux/zte_npu_ctl\.h>\n#else\n.*?\n#endif\n', re.S)
-          new = (
-              '#if defined(__has_include) && __has_include(<linux/zte_npu_ctl.h>)\n'
-              '#include <linux/zte_npu_ctl.h>\n#endif\n'
-              '#ifndef ZTE_NPU_MESH_ROAM_F_ALL_BACKHAUL\n'
-              '#define ZTE_NPU_MESH_ROAM_F_ALL_BACKHAUL\t(1U << 0)\n#endif\n'
-              '#ifndef ZTE_NPU_CTL_IOC_MESH_ROAM\n'
-              '#ifndef ZTE_NPU_CTL_IOC_MAGIC\n'
-              "#define ZTE_NPU_CTL_IOC_MAGIC\t\t'N'\n#endif\n"
-              'struct zte_npu_mesh_roam_req {\n'
-              '\t__u8  sta_mac[6];\n\t__u16 vid;\n\t__u32 new_ifindex;\n'
-              '\t__u32 flags;\n\t__u32 flushed_fdb;\n\t__u32 flushed_flows;\n};\n'
-              '#define ZTE_NPU_CTL_IOC_MESH_ROAM \\\n'
-              '\t_IOWR(ZTE_NPU_CTL_IOC_MAGIC, 0x0b, struct zte_npu_mesh_roam_req)\n#endif\n'
-          )
-          if '#ifndef ZTE_NPU_CTL_IOC_MESH_ROAM' in s:
-              print('mesh NPU 兼容补丁已存在')
-          else:
-              s2, n = pat.subn(lambda m: new, s, count=1)
-              if n != 1:
-                  raise SystemExit('!! mesh 兼容补丁匹配失败')
-              open(p, 'w', encoding='utf-8').write(s2)
-              print('mesh NPU 兼容补丁已应用')
-          PYEOF
+          # 新 zmesh（package/fxfall/zmesh）的 zmeshd_datapath.h 已自带
+          # ZTE_NPU_CTL_IOC_MESH_ROAM 的 ABI 镜像 struct zmesh_npu_roam_req_abi，
+          # 不再依赖内核 <linux/zte_npu_ctl.h> 头，因此 master 也无须补丁。
+          # 这里只做只读校验，方便日志确认新包结构没有漂移。
+          ZP=package/fxfall/zmesh/zmesh/src/daemon/zmeshd_datapath.h
+          if [ -f "$ZP" ]; then
+            grep -q 'zmesh_npu_roam_req_abi' "$ZP" && echo "zmesh NPU ABI 镜像正常" || echo "::warning::zmesh datapath 未见 NPU ABI 镜像"
           else
-            echo "mesh NPU 兼容补丁无需应用（源码树已支持或包不存在）"
+            echo "（无 zmesh datapath，跳过）"
           fi
 
       - name: 校正 QModem 依赖与驱动选择
@@ -614,10 +586,16 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-opkg-zh-cn=y
           EOF
 
-          # 稳定版(master) / v4.0(next)：所有机型统一装 Mesh 插件
-          echo "CONFIG_PACKAGE_zte-meshd=y" >> .config
-          echo "CONFIG_PACKAGE_luci-app-zte-mesh=y" >> .config
-          echo "=== $REPO_BRANCH：已为全部机型加入 Mesh 插件 ==="
+          # 稳定版(master) / v4.0(next)：所有机型统一装 Mesh 插件（新 zmesh 套件）
+          # zmeshd 依赖 zmeshd-ir(+ip-bridge) 已由包本身 DEPENDS 拉齐；
+          # luci-app-zmesh 依赖 zmeshd + zmesh-ctl；zmesh-agent 为无 WiFi/FTTR 从节点补位。
+          echo "CONFIG_PACKAGE_zmeshd=y" >> .config
+          echo "CONFIG_PACKAGE_zmesh-ctl=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-zmesh=y" >> .config
+          echo "CONFIG_PACKAGE_zmesh-agent=y" >> .config
+          # luci-app-zmesh 自带 po/zh_Hans/zmesh.po，luci.mk 会按 LANG 生成 luci-i18n-zmesh-zh-cn
+          echo "CONFIG_PACKAGE_luci-i18n-zmesh-zh-cn=y" >> .config
+          echo "=== $REPO_BRANCH：已为全部机型加入 zmesh 插件 ==="
 
           # 保证 Rust 相关一定关闭（用户自定义 .config 优先）
           echo "CONFIG_PACKAGE_luci-app-passwall=y" >> .config
