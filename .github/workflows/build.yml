@@ -254,9 +254,9 @@ jobs:
           cp -a /tmp/ddnsto-src/luci-app-ddnsto package/luci-app-ddnsto
           ls -d package/ddnsto package/luci-app-ddnsto
 
-          # zmesh 全家桶（package/fxfall/zmesh + zmesh-agent）仅存在于 next 分支源码树；
+          # zmesh 全家桶（package/fxfall/zmesh + zmesh-agent + zmesh-backhaul）仅存在于 next 分支源码树；
           # master（稳定版）没有这些包，按需从上游 next 稀疏克隆移植进来，
-          # 这样稳定版也能带新 Mesh 插件（zmesh 1.1.0 / luci-app-zmesh / zmesh-agent）。
+          # 这样稳定版也能带新 Mesh 插件（zmesh 1.1.0 / luci-app-zmesh / zmesh-agent / zmesh-backhaul）。
           if [ ! -d package/fxfall/zmesh/zmesh ] || [ ! -d package/fxfall/zmesh/luci-app-zmesh ]; then
             echo "=== 拉取 zmesh 插件源码（从 next 分支移植）==="
             rm -rf /tmp/mesh-src
@@ -270,16 +270,35 @@ jobs:
               sleep 4
             done
             # --sparse 克隆后工作区只有根目录，必须先设置稀疏检出路径再校验
-            ( cd /tmp/mesh-src && git sparse-checkout set package/fxfall/zmesh package/fxfall/zmesh-agent ) || { echo "!! mesh sparse-checkout 失败，终止"; exit 1; }
+            ( cd /tmp/mesh-src && git sparse-checkout set package/fxfall/zmesh package/fxfall/zmesh-agent package/fxfall/zmesh-backhaul ) || { echo "!! mesh sparse-checkout 失败，终止"; exit 1; }
             [ -f /tmp/mesh-src/package/fxfall/zmesh/zmesh/Makefile ] || { echo "!! zmesh 包目录不完整，终止"; exit 1; }
             [ -f /tmp/mesh-src/package/fxfall/zmesh/luci-app-zmesh/Makefile ] || { echo "!! luci-app-zmesh 包目录不完整，终止"; exit 1; }
             [ -f /tmp/mesh-src/package/fxfall/zmesh-agent/zmesh-agent/Makefile ] || { echo "!! zmesh-agent 包目录不完整，终止"; exit 1; }
+            [ -f /tmp/mesh-src/package/fxfall/zmesh-backhaul/Makefile ] || { echo "!! zmesh-backhaul 包目录不完整，终止"; exit 1; }
             mkdir -p package/fxfall
             cp -a /tmp/mesh-src/package/fxfall/zmesh package/fxfall/zmesh
             cp -a /tmp/mesh-src/package/fxfall/zmesh-agent package/fxfall/zmesh-agent
-            ls -d package/fxfall/zmesh package/fxfall/zmesh-agent
+            cp -a /tmp/mesh-src/package/fxfall/zmesh-backhaul package/fxfall/zmesh-backhaul
+            ls -d package/fxfall/zmesh package/fxfall/zmesh-agent package/fxfall/zmesh-backhaul
           else
             echo "=== 源码树已内置 zmesh 插件 ==="
+            # 上游后续新增的 zmesh-backhaul 可能不在旧源码树里，按需补上
+            if [ ! -d package/fxfall/zmesh-backhaul ]; then
+              echo "=== 源码树缺 zmesh-backhaul，从 next 稀疏补拉 ==="
+              rm -rf /tmp/mesh-src
+              for i in 1 2 3 4 5; do
+                if git clone --quiet --depth 1 --filter=blob:none --sparse -b next https://github.com/fxfall/ZWRT.git /tmp/mesh-src; then
+                  break
+                fi
+                echo "第 $i 次克隆失败，重试"
+                rm -rf /tmp/mesh-src
+                sleep 4
+              done
+              ( cd /tmp/mesh-src && git sparse-checkout set package/fxfall/zmesh-backhaul ) || { echo "!! zmesh-backhaul sparse-checkout 失败，终止"; exit 1; }
+              [ -f /tmp/mesh-src/package/fxfall/zmesh-backhaul/Makefile ] || { echo "!! zmesh-backhaul 包目录不完整，终止"; exit 1; }
+              cp -a /tmp/mesh-src/package/fxfall/zmesh-backhaul package/fxfall/zmesh-backhaul
+              ls -d package/fxfall/zmesh-backhaul
+            fi
           fi
 
       - name: 修正 zmesh 在 master 源码树的 NPU 头兼容性
@@ -593,6 +612,9 @@ jobs:
           echo "CONFIG_PACKAGE_zmesh-ctl=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-zmesh=y" >> .config
           echo "CONFIG_PACKAGE_zmesh-agent=y" >> .config
+          # zmesh-backhaul：802.11s 无线回程可选包（上游 G7615AV5/g1615-cmcc 默认带）。
+          # 缺包时 zmeshd.init 只告警并回退 wired，不致命；这里显式编入让回程功能完整。
+          echo "CONFIG_PACKAGE_zmesh-backhaul=y" >> .config
           # luci-app-zmesh 自带 po/zh_Hans/zmesh.po，luci.mk 会按 LANG 生成 luci-i18n-zmesh-zh-cn
           echo "CONFIG_PACKAGE_luci-i18n-zmesh-zh-cn=y" >> .config
           echo "=== $REPO_BRANCH：已为全部机型加入 zmesh 插件 ==="
