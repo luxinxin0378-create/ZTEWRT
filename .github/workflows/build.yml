@@ -315,15 +315,17 @@ jobs:
             echo "（无 zmesh datapath，跳过）"
           fi
 
-      - name: 拉取 SSR Plus 源码（替换 PassWall）
+      - name: 拉取 SSR Plus + 加速版 Xray 内核源码（替换 PassWall）
         run: |
           cd openwrt
           # luci-app-ssr-plus 不在 immortalwrt/packages、fxfall/luci 两个 feed 中，
           # 从原作者仓库 fw876/helloworld 的 dev 分支（当前 v198.8，2026-12-25）稀疏移植。
-          # 只取 luci-app-ssr-plus 本体；它依赖的 lua-neturl / xray-core / dns2tcp /
-          # microsocks / ipt2socks / 3proxy / lyaml / idn2 / nping 等都已由 packages feed
-          # 提供（避免同名包重复定义冲突）。
-          rm -rf package/luci-app-ssr-plus /tmp/ssr-src
+          # 同时移植该仓库的 xray-core：它带 ZX279133 AES-GCM SEC offload + TCP kTLS
+          # 加速补丁（tools/zx279133 + 200/210 补丁，自动按 zte/zx279133 平台启用），
+          # 覆盖 packages feed 的同名普通 xray-core（同为 26.11.9，原名同包名替换）。
+          # 其余依赖（lua-neturl / dns2tcp / microsocks / ipt2socks / 3proxy / lyaml /
+          # idn2 / nping 等）都用 packages feed 提供，避免同名包冲突。
+          rm -rf package/luci-app-ssr-plus package/xray-core /tmp/ssr-src
           for i in 1 2 3 4 5; do
             if git clone --quiet --depth 1 --filter=blob:none --sparse -b dev https://github.com/fw876/helloworld.git /tmp/ssr-src; then
               echo "SSR Plus 源码克隆成功"
@@ -333,12 +335,20 @@ jobs:
             rm -rf /tmp/ssr-src
             sleep 4
           done
-          ( cd /tmp/ssr-src && git sparse-checkout set luci-app-ssr-plus ) || { echo "!! SSR Plus sparse-checkout 失败，终止"; exit 1; }
+          ( cd /tmp/ssr-src && git sparse-checkout set luci-app-ssr-plus xray-core ) || { echo "!! SSR Plus sparse-checkout 失败，终止"; exit 1; }
           [ -f /tmp/ssr-src/luci-app-ssr-plus/Makefile ] || { echo "!! luci-app-ssr-plus 目录不完整，终止"; exit 1; }
+          [ -f /tmp/ssr-src/xray-core/Makefile ] || { echo "!! 加速版 xray-core 目录不完整，终止"; exit 1; }
           cp -a /tmp/ssr-src/luci-app-ssr-plus package/luci-app-ssr-plus
+          cp -a /tmp/ssr-src/xray-core package/xray-core
           echo "SSR Plus 版本: $(grep -E '^PKG_VERSION' package/luci-app-ssr-plus/Makefile | head -1) $(grep -E '^PKG_RELEASE' package/luci-app-ssr-plus/Makefile | head -1)"
+          echo "Xray 内核版本: $(grep -E '^PKG_VERSION' package/xray-core/Makefile | head -1) $(grep -E '^PKG_RELEASE' package/xray-core/Makefile | head -1)"
+          # 加速补丁自检：必须含 zx279133 overlay + kTLS 补丁，否则编出来是普通内核
+          [ -f package/xray-core/patches/200-zx279133-sec-aes-gcm.patch ] || { echo "!! 缺 200-zx279133-sec-aes-gcm.patch（AES-GCM 加速补丁）"; exit 1; }
+          [ -f package/xray-core/patches/210-zx279133-ktls.patch ] || { echo "!! 缺 210-zx279133-ktls.patch（kTLS 加速补丁）"; exit 1; }
+          grep -q 'zx279133' package/xray-core/Makefile || { echo "!! xray-core Makefile 未见 zx279133 overlay 选择逻辑"; exit 1; }
+          echo "Xray 加速补丁齐全（ZX279133 AES-GCM SEC + kTLS）"
           # 关键依赖目录自检（缺任何一个 defconfig 会静默丢弃 ssr-plus）
-          for p in feeds/packages/net/xray-core feeds/packages/net/dns2tcp \
+          for p in feeds/packages/net/dns2tcp \
                    feeds/packages/net/microsocks feeds/packages/net/ipt2socks \
                    feeds/packages/net/3proxy feeds/packages/net/nmap \
                    feeds/packages/lang/lua/lua-neturl \
@@ -474,7 +484,7 @@ jobs:
           # 透明代理后端：上游按 firewall4 默认 Nftables，这里显式固定（不用 iptables 旧栈）
           CONFIG_PACKAGE_luci-app-ssr-plus_Nftables_Transparent_Proxy=y
           # CONFIG_PACKAGE_luci-app-ssr-plus_Iptables_Transparent_Proxy is not set
-          # 内核 = Xray（packages feed 的 xray-core 26.11.9，Go 编译，装 /usr/bin/xray）
+          # 内核 = 加速版 Xray（fw876/helloworld xray-core，带 ZX279133 AES-GCM + kTLS 补丁）
           CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Xray=y
           CONFIG_PACKAGE_xray-core=y
           # Shadowsocks 客户端/服务端：v198 起默认 None（Xray 内核已覆盖 SS 出站），
@@ -780,9 +790,11 @@ jobs:
           grep -E "TARGET_zte_zx279133_DEVICE" .config
           echo "=== 关键插件 ==="
           grep -E "PACKAGE_(luci-app-(ssr-plus|prism|qmodem-next)|qmodem)=" .config
-          echo "=== SSR Plus 与 Xray 内核（必须选中）==="
+          echo "=== SSR Plus 与加速版 Xray 内核（必须选中）==="
           grep -E "PACKAGE_(luci-app-ssr-plus|luci-i18n-ssr-plus-zh-cn|xray-core)=" .config || { echo "!! SSR Plus / xray-core 未选中（依赖缺失？）"; exit 1; }
           grep -E "PACKAGE_luci-app-ssr-plus_(Nftables_Transparent_Proxy|INCLUDE_Xray)=" .config || { echo "!! SSR Plus 透明代理后端或 Xray 内核选项缺失"; exit 1; }
+          echo "=== Xray 加速内核补丁（需含 zx279133）==="
+          [ -f package/xray-core/patches/210-zx279133-ktls.patch ] || { echo "!! 源码树中 xray-core 不是加速版"; exit 1; }
           echo "=== PassWall 不应被选中 ==="
           grep -E "PACKAGE_luci-app-passwall=" .config && echo "!! PassWall 仍被选中" || echo "OK：PassWall 已停用"
           echo "=== OpenClash 应未选中 ==="
