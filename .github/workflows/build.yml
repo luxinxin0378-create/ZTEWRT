@@ -335,13 +335,20 @@ jobs:
             rm -rf /tmp/ssr-src
             sleep 4
           done
-          ( cd /tmp/ssr-src && git sparse-checkout set luci-app-ssr-plus xray-core mihomo ) || { echo "!! SSR Plus sparse-checkout 失败，终止"; exit 1; }
+          ( cd /tmp/ssr-src && git sparse-checkout set luci-app-ssr-plus xray-core mihomo upx ) || { echo "!! SSR Plus sparse-checkout 失败，终止"; exit 1; }
           [ -f /tmp/ssr-src/luci-app-ssr-plus/Makefile ] || { echo "!! luci-app-ssr-plus 目录不完整，终止"; exit 1; }
           [ -f /tmp/ssr-src/xray-core/Makefile ] || { echo "!! 加速版 xray-core 目录不完整，终止"; exit 1; }
           [ -f /tmp/ssr-src/mihomo/Makefile ] || { echo "!! 加速版 mihomo 目录不完整，终止"; exit 1; }
+          [ -f /tmp/ssr-src/upx/Makefile ] || { echo "!! upx host 工具目录不完整，终止"; exit 1; }
           cp -a /tmp/ssr-src/luci-app-ssr-plus package/luci-app-ssr-plus
           cp -a /tmp/ssr-src/xray-core package/xray-core
           cp -a /tmp/ssr-src/mihomo package/mihomo
+          # Mihomo Makefile 只有在发现 upx/host 时才压缩二进制；不置顶 upx 的
+          # HostBuild 就找不到 staging_dir/host/bin/upx，GoBinPackage 会以
+          # Error 127 失败。把 helloworld 的 upx（5.2.1，含 HostBuild）放进
+          # package/upx，覆盖 feed 的 5.0.1，保证 host 工具存在。
+          rm -rf package/upx
+          cp -a /tmp/ssr-src/upx package/upx
           echo "SSR Plus 版本: $(grep -E '^PKG_VERSION' package/luci-app-ssr-plus/Makefile | head -1) $(grep -E '^PKG_RELEASE' package/luci-app-ssr-plus/Makefile | head -1)"
           echo "Xray 内核版本: $(grep -E '^PKG_VERSION' package/xray-core/Makefile | head -1) $(grep -E '^PKG_RELEASE' package/xray-core/Makefile | head -1)"
           echo "Mihomo 内核版本: $(grep -E '^PKG_VERSION' package/mihomo/Makefile | head -1) $(grep -E '^PKG_RELEASE' package/mihomo/Makefile | head -1)"
