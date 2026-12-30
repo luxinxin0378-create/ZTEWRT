@@ -366,6 +366,42 @@ jobs:
           done
           echo "SSR Plus 依赖目录齐全"
 
+      - name: 拉取 MaoFan 主题源码（luci-theme-maofan + luci-app-maofan + maofan-data + maofan-stun）
+        run: |
+          cd openwrt
+          # MaoFan（猫点饭）主题与家庭网络仪表盘不在任何 feed 中，
+          # 从作者仓库 huladabang/luci-theme-maofan 的 main 分支稀疏移植四个包：
+          #   luci-theme-maofan  — 主题本体（ucode LuCI，PKGARCH=all）
+          #   luci-app-maofan    — 仪表盘页面（依赖 maofan-data）
+          #   maofan-data        — ucode 采集后端 + rpcd 接口（依赖 ucode + ucode-mod-fs/ubus/uci）
+          #   maofan-stun        — 纯 C RFC5780 STUN NAT 探测（可选，配合仪表盘 NAT 检测）
+          # maofan-screen 仅用于 GL.iNet GL-VB7200BE，不需要。
+          rm -rf package/maofan /tmp/maofan-src
+          for i in 1 2 3 4 5; do
+            if git clone --quiet --depth 1 --filter=blob:none --sparse -b main https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan-src; then
+              echo "MaoFan 源码克隆成功"
+              break
+            fi
+            echo "第 $i 次克隆失败，重试"
+            rm -rf /tmp/maofan-src
+            sleep 4
+          done
+          ( cd /tmp/maofan-src && git sparse-checkout set packages/luci-theme-maofan packages/luci-app-maofan packages/maofan-data packages/maofan-stun ) || { echo "!! MaoFan sparse-checkout 失败，终止"; exit 1; }
+          for p in luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
+            [ -f "/tmp/maofan-src/packages/$p/Makefile" ] || { echo "!! MaoFan 子包目录不完整: $p"; exit 1; }
+          done
+          mkdir -p package/maofan
+          cp -a /tmp/maofan-src/packages/luci-theme-maofan package/maofan/luci-theme-maofan
+          cp -a /tmp/maofan-src/packages/luci-app-maofan package/maofan/luci-app-maofan
+          cp -a /tmp/maofan-src/packages/maofan-data package/maofan/maofan-data
+          cp -a /tmp/maofan-src/packages/maofan-stun package/maofan/maofan-stun
+          echo "MaoFan 主题版本: $(grep -E '^PKG_VERSION' package/maofan/luci-theme-maofan/Makefile | head -1)"
+          # 主题 Makefile 里引用了 htdocs/ ucode/template/ root/，缺目录会编出空包
+          [ -d package/maofan/luci-theme-maofan/htdocs/luci-static/maofan ] || { echo "!! luci-theme-maofan htdocs 缺失"; exit 1; }
+          [ -d package/maofan/luci-theme-maofan/ucode/template/themes/maofan ] || { echo "!! luci-theme-maofan ucode 模板缺失"; exit 1; }
+          [ -d package/maofan/luci-app-maofan/htdocs/luci-static/resources/view/maofan ] || { echo "!! luci-app-maofan htdocs 缺失"; exit 1; }
+          echo "MaoFan 主题目录结构完整"
+
       - name: 校正 QModem 依赖与驱动选择
         run: |
           cd openwrt
@@ -616,6 +652,11 @@ jobs:
           CONFIG_PACKAGE_luci-app-flowproxy=y
           # design 主题：源码 DEVICE_PACKAGES 已含，此处显式声明防止上游变动丢失。
           CONFIG_PACKAGE_luci-theme-design=y
+          # MaoFan（猫点饭）主题 + 家庭网络仪表盘（四件套）
+          CONFIG_PACKAGE_luci-theme-maofan=y
+          CONFIG_PACKAGE_luci-app-maofan=y
+          CONFIG_PACKAGE_maofan-data=y
+          CONFIG_PACKAGE_maofan-stun=y
 
           # ===== 用户指定新增插件（ddns-go / ddnsto / adblock-fast）=====
           # ddns-go: 新一代 DDNS 客户端（支持阿里云/腾讯云/Cloudflare 等）
@@ -808,6 +849,8 @@ jobs:
           echo "=== Xray / Mihomo 加速内核补丁（需含 zx279133）==="
           [ -f package/xray-core/patches/210-zx279133-ktls.patch ] || { echo "!! 源码树中 xray-core 不是加速版"; exit 1; }
           [ -f package/mihomo/patches/120-zx279133-ktls.patch ] || { echo "!! 源码树中 mihomo 不是加速版"; exit 1; }
+          echo "=== MaoFan 主题（必须选中）==="
+          grep -E "PACKAGE_(luci-theme-maofan|luci-app-maofan|maofan-data|maofan-stun)=" .config || { echo "!! MaoFan 主题/插件未选中（依赖缺失？）"; exit 1; }
           echo "=== PassWall 不应被选中 ==="
           grep -E "PACKAGE_luci-app-passwall=" .config && echo "!! PassWall 仍被选中" || echo "OK：PassWall 已停用"
           echo "=== OpenClash 应未选中 ==="
