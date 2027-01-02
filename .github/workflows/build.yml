@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       repo_branch:
-        description: '源码分支（master=稳定版 / next=测试v4.0）'
+        description: '源码分支（上游现仅保留 master）'
         required: false
         default: 'master'
         type: choice
-        options: ['master', 'next']
+        options: ['master']
       use_initramfs:
         description: '生成 initramfs 急救镜像（救砖用，体积大）'
         required: false
@@ -31,8 +31,8 @@ concurrency:
 env:
   REPO_URL: https://github.com/fxfall/ZWRT.git
   # 版本标识：用于 Release 标签 / 产物名，避免 3.0 与 4.0 混淆
-  SOURCE_TAG: ${{ inputs.repo_branch == 'next' && 'v4.0' || 'stable' }}
-  VERSION_NAME: ${{ inputs.repo_branch == 'next' && 'v4.0 测试版' || '稳定版 master' }}
+  SOURCE_TAG: stable
+  VERSION_NAME: 稳定版 master
   TZ: Asia/Shanghai
 
 jobs:
@@ -59,7 +59,9 @@ jobs:
             {"device":"zte_f7615mv3","device_name":"ZTE ZXHN F7615MV3","initramfs":"true"},
             {"device":"zte_f7615mv30","device_name":"ZTE ZXHN F7615MV30","initramfs":"true"},
           ]
-          devices = nine if branch == 'next' else three
+          # 上游已删除 next / nnp 分支，仅剩 master 一条主线；
+          # 9 款机型全部用 master 编排（旧的三款列表保留但不使用）。
+          devices = nine
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write('matrix=' + json.dumps({"include": devices}) + '\n')
           EOF
@@ -254,14 +256,14 @@ jobs:
           cp -a /tmp/ddnsto-src/luci-app-ddnsto package/luci-app-ddnsto
           ls -d package/ddnsto package/luci-app-ddnsto
 
-          # zmesh 全家桶（package/fxfall/zmesh + zmesh-agent + zmesh-backhaul）仅存在于 next 分支源码树；
-          # master（稳定版）没有这些包，按需从上游 next 稀疏克隆移植进来，
-          # 这样稳定版也能带新 Mesh 插件（zmesh 1.1.0 / luci-app-zmesh / zmesh-agent / zmesh-backhaul）。
+          # zmesh 全家桶（package/fxfall/zmesh + zmesh-agent + zmesh-backhaul）现在已内置在
+          # master 主线源码树中；若遇到源码树缺失（例如旧提交），从上游 master 稀疏克隆移植，
+          # 保证所有机型都能带新 Mesh 插件（zmesh 1.1.0 / luci-app-zmesh / zmesh-agent / zmesh-backhaul）。
           if [ ! -d package/fxfall/zmesh/zmesh ] || [ ! -d package/fxfall/zmesh/luci-app-zmesh ]; then
-            echo "=== 拉取 zmesh 插件源码（从 next 分支移植）==="
+            echo "=== 拉取 zmesh 插件源码（从 master 分支移植）==="
             rm -rf /tmp/mesh-src
             for i in 1 2 3 4 5; do
-              if git clone --quiet --depth 1 --filter=blob:none --sparse -b next https://github.com/fxfall/ZWRT.git /tmp/mesh-src; then
+              if git clone --quiet --depth 1 --filter=blob:none --sparse -b master https://github.com/fxfall/ZWRT.git /tmp/mesh-src; then
                 echo "mesh 源码克隆成功"
                 break
               fi
@@ -284,10 +286,10 @@ jobs:
             echo "=== 源码树已内置 zmesh 插件 ==="
             # 上游后续新增的 zmesh-backhaul 可能不在旧源码树里，按需补上
             if [ ! -d package/fxfall/zmesh-backhaul ]; then
-              echo "=== 源码树缺 zmesh-backhaul，从 next 稀疏补拉 ==="
+              echo "=== 源码树缺 zmesh-backhaul，从 master 稀疏补拉 ==="
               rm -rf /tmp/mesh-src
               for i in 1 2 3 4 5; do
-                if git clone --quiet --depth 1 --filter=blob:none --sparse -b next https://github.com/fxfall/ZWRT.git /tmp/mesh-src; then
+                if git clone --quiet --depth 1 --filter=blob:none --sparse -b master https://github.com/fxfall/ZWRT.git /tmp/mesh-src; then
                   break
                 fi
                 echo "第 $i 次克隆失败，重试"
@@ -675,7 +677,7 @@ jobs:
           CONFIG_PACKAGE_luci-app-adblock-fast=y
 
           # ===== Mesh 组网插件（稳定版与 v4.0 所有机型统一追加）=====
-          # next 源码树内置；master 源码树没有，由上面步骤从 next 移植。
+          # 上游 master 主线已内置完整 zmesh 套件；缺失时由上面步骤从 master 稀疏移植。
           # 无 WiFi 机型进入"有线 AC 控制器"模式。
 
           # ===== 磁盘管理（DiskMan）=====
@@ -734,7 +736,7 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-opkg-zh-cn=y
           EOF
 
-          # 稳定版(master) / v4.0(next)：所有机型统一装 Mesh 插件（新 zmesh 套件）
+          # 上游仅剩 master 主线：所有机型统一装 Mesh 插件（新 zmesh 套件）
           # zmeshd 依赖 zmeshd-ir(+ip-bridge) 已由包本身 DEPENDS 拉齐；
           # luci-app-zmesh 依赖 zmeshd + zmesh-ctl；zmesh-agent 为无 WiFi/FTTR 从节点补位。
           echo "CONFIG_PACKAGE_zmeshd=y" >> .config
@@ -928,6 +930,20 @@ jobs:
         run: |
           cd openwrt
           set -o pipefail
+          # mihomo 的 Makefile 会调用 staging_dir/host/bin/upx 压缩二进制；若 host upx
+          # 没被自动带出来，先显式编译 host upx；万一仍不可用，则禁用 mihomo 的 UPX
+          # 压缩（未压缩也能出固件，只是体积大些），避免 Error 127 中断整个构建。
+          if [ ! -x staging_dir/host/bin/upx ]; then
+            echo "=== 编译 host upx（mihomo 压缩用）==="
+            make -j$(nproc) package/upx/host/compile V=s > /tmp/upx_host.log 2>&1 || { echo "::warning::host upx 编译失败"; tail -20 /tmp/upx_host.log || true; }
+          fi
+          if [ ! -x staging_dir/host/bin/upx ]; then
+            echo "::warning::host upx 不可用，禁用 mihomo UPX 压缩后继续"
+            sed -i 's|^PKG_BUILD_DEPENDS:=golang/host.*|PKG_BUILD_DEPENDS:=golang/host|' package/mihomo/Makefile
+            sed -i '/STAGING_DIR_HOST)\/bin\/upx/d' package/mihomo/Makefile
+          else
+            echo "host upx 可用: $(staging_dir/host/bin/upx --version 2>/dev/null | head -1)"
+          fi
           # 首次并行编译；失败则并行 V=s 增量重试，几分钟即可看到具体错误，
           # 避免以前 "make -j1 V=s" 串行全量重跑 3~5 小时才吐出同一行错误。
           if ! make -j$(nproc) 2>&1 | tee /tmp/build1.log | tail -100; then
@@ -981,7 +997,7 @@ jobs:
             设备：${{ matrix.device_name }}
             构建号：${{ github.run_number }}
             版本：${{ env.VERSION_NAME }}
-            源码分支：${{ env.REPO_BRANCH }}${{ env.REPO_BRANCH == 'next' && '（测试分支，未实机充分验证）' || '' }}
+            源码分支：${{ env.REPO_BRANCH }}
 
             **产物**
             - `*-squashfs-sysupgrade.bin`：常规升级固件
